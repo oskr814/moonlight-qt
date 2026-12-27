@@ -39,9 +39,35 @@ public:
     P(QString, cutoffTimer, "timer.pc_corte") P(QString, shutdownAppName, "Apagar PC") P(int, bootTimeout, 360)
     P(int, settleSeconds, 15) P(bool, tvEnabled, true) P(QString, tvScript, "script.tv_encender") P(QString, tvMac, "00:00:00:00:00:00")
 
-    P(QString, networkState, "") P(QString, networkError, "") P(bool, networkEnough, true) P(int, networkSent, 60)
-    P(int, networkReceived, 60) P(double, networkLost, 0) P(int, networkBitrate, 40) P(QString, networkSummary, "")
-    P(int, networkSeconds, 8) P(QString, networkAppName, "Medir red") P(bool, networkHints, true)
+    P(QString, networkState, "") P(QString, networkError, "") P(int, networkStep, 0) P(QString, networkSummary, "")
+    P(QVariantList, networkSteps, {}) P(QVariantMap, networkPick, {}) P(int, networkSeconds, 6)
+    // Results as "smooth,uneven,poor,", up to the resolution being tested
+    Q_PROPERTY(QString networkResults WRITE setNetworkResults)
+    void setNetworkResults(const QString& results)
+    {
+        const QStringList names { "720p", "1080p", "1440p", "4K" }, found = results.split(',');
+        networkSteps.clear();
+        networkPick.clear();
+        networkStep = found.size() - 1;
+        for (int i = 0; i < 4; i++) {
+            int height = QList<int> { 720, 1080, 1440, 2160 }[i], kbps = 10000 << i;
+            QString quality = found.value(i);
+            networkSteps.append(QVariantMap {{"name", names[i]}, {"width", height * 16 / 9}, {"height", height}, {"kbps", kbps}, {"sent", kbps * 3 / 2000},
+                                             {"stalls", quality == "uneven" ? 3 : 0}, {"lost", quality == "poor" ? 12.4 : 0.0}, {"quality", quality}});
+            if (quality == "smooth") {
+                networkPick = networkSteps.last().toMap();
+                networkPick["smooth"] = true;
+            }
+        }
+        if (networkPick.isEmpty()) {
+            networkPick = networkSteps.first().toMap();
+            networkPick["kbps"] = 5000;
+            networkPick["smooth"] = false;
+        }
+        emit changed();
+    }
+    Q_INVOKABLE void useNetworkResult(int index) { printf("call useNetworkResult %d\n", index); }
+    P(QString, networkAppName, "Medir red") P(bool, networkHints, true)
     P(QStringList, hostApps, QStringList({"Apagar PC", "Desktop", "Steam Big Picture", "Test Network"}))
     Q_INVOKABLE void refreshHostApps() { call("refreshHostApps"); }
     P(int, suggestedBitrate, 0) P(double, lostFrames, 0)

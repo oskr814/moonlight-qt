@@ -20,9 +20,12 @@
 // A TV in standby can miss a packet, and this Mac's network may still be waking up
 #define TV_WAKE_PACKETS 10
 #define TV_WAKE_INTERVAL_MS 2000
+// The script's power key would turn off a TV that these packets had just woken up
+#define TV_WAKE_DELAY_MS 5000
 // Opening the app, activating it and playing usually happen together
 #define TV_REPEAT_MS 60000
-#define NETWORK_TEST_SECONDS 8
+// For each resolution
+#define NETWORK_TEST_SECONDS 6
 // Games come in bursts, so the network should carry this much more than the bitrate
 #define NETWORK_HEADROOM 1.5
 // About a minute of video, to leave out sessions that say little about the network
@@ -218,8 +221,7 @@ void ConsoleController::turnOnTv()
     m_TvRequested.start();
 
     m_TvWakePackets = TV_WAKE_PACKETS;
-    m_TvWakeTimer.start();
-    sendTvWakePacket();
+    QTimer::singleShot(TV_WAKE_DELAY_MS, &m_TvWakeTimer, qOverload<>(&QTimer::start));
 
     // The script waits for the TV to wake up before it selects the input
     m_HomeAssistant.runScript(m_TvScript, {}, [](bool ok, const QString& error, const QJsonObject&) {
@@ -481,7 +483,7 @@ void ConsoleController::tick()
             refreshCutoff();
         }
         else if (phaseMs > OFFLINE_TIMEOUT_MS) {
-            m_Notice = tr("El PC sigue respondiendo. El enchufe no se cortará mientras consuma energía.");
+            m_Notice = tr("El PC sigue respondiendo. No se le quitará la corriente mientras consuma energía.");
             setPhase(PhaseMenu);
             refreshCutoff();
         }
@@ -768,10 +770,29 @@ void ConsoleController::measureNetwork(bool closeApp)
         return;
     }
 
-    int run = ++m_NetworkRun;
+    static const struct { const char* name; int width, height; } resolutions[] {
+        { "720p", 1280, 720 }, { "1080p", 1920, 1080 }, { "1440p", 2560, 1440 }, { "4K", 3840, 2160 }
+    };
+    StreamingPreferences* preferences = StreamingPreferences::get();
+    m_NetworkSteps.clear();
+    for (const auto& resolution : resolutions) {
+        int kbps = preferences->getDefaultBitrate(resolution.width, resolution.height, preferences->fps, preferences->enableYUV444);
+        m_NetworkSteps.append(QVariantMap {
+            { "name", resolution.name }, { "width", resolution.width }, { "height", resolution.height }, { "kbps", kbps },
+            { "sent", qRound(kbps / 1000.0 * NETWORK_HEADROOM) }, { "stalls", 0 }, { "lost", 0.0 }, { "quality", "" }
+        });
+    }
+    m_NetworkStep = 0;
+    m_NetworkPick.clear();
     m_NetworkError.clear();
-    m_NetworkSent = qRound(StreamingPreferences::get()->bitrateKbps / 1000.0 * NETWORK_HEADROOM);
     m_NetworkState = "starting";
+    measureStep(closeApp);
+}
+
+// The iperf3 on the PC leaves after each test, so it's opened again for each resolution
+void ConsoleController::measureStep(bool closeApp)
+{
+    int run = ++m_NetworkRun;
     emit networkChanged();
 
     NvComputer* host = findHost();
@@ -844,7 +865,7 @@ void ConsoleController::measureNetwork(bool closeApp)
             }
             m_NetworkState = "measuring";
             emit networkChanged();
-            m_NetworkTest.start(copy.activeAddress.address(), m_NetworkSent, NETWORK_TEST_SECONDS);
+            m_NetworkTest.start(copy.activeAddress.address(), m_NetworkSteps[m_NetworkStep].toMap()["sent"].toInt(), NETWORK_TEST_SECONDS);
         }, Qt::QueuedConnection);
     });
 }
@@ -852,6 +873,16 @@ void ConsoleController::measureNetwork(bool closeApp)
 void ConsoleController::failNetworkTest(const QString& error)
 {
     qWarning() << "Network test failed:" << error;
+    if (m_NetworkStep > 0) {
+        // What was measured is still useful
+        for (int i = m_NetworkStep; i < m_NetworkSteps.size(); i++) {
+            QVariantMap step = m_NetworkSteps[i].toMap();
+            step["quality"] = "unknown";
+            m_NetworkSteps[i] = step;
+        }
+        finishNetworkTest();
+        return;
+    }
     m_NetworkError = error;
     m_NetworkState = "error";
     emit networkChanged();
@@ -859,25 +890,75 @@ void ConsoleController::failNetworkTest(const QString& error)
 
 void ConsoleController::networkTestFinished(const NetworkTest::Result& result)
 {
-    quitNetworkApp();
     if (!result.ok) {
         qWarning() << "iperf3:" << result.error;
+        quitNetworkApp();
         failNetworkTest(tr("El PC no respondió a la medición. Comprueba que iperf3 esté instalado y que el Firewall de Windows le permita recibir conexiones."));
         return;
     }
 
-    qInfo() << "Network test: sent" << result.sentMbps << "received" << result.receivedMbps
-            << "Mbps, lost" << result.lostPercent << "%, jitter" << result.jitterMs << "ms";
-    int bitrate = qRound(StreamingPreferences::get()->bitrateKbps / 1000.0);
-    m_NetworkEnough = result.enough();
-    m_NetworkReceived = qRound(result.receivedMbps);
-    m_NetworkLost = result.lostPercent;
-    m_NetworkBitrate = m_NetworkEnough ? bitrate : qMin(bitrate, roundBitrate(result.receivedMbps / NETWORK_HEADROOM));
-    m_NetworkSummary = m_NetworkEnough ? tr("%1: aguanta %2 Mbps").arg(QDate::currentDate().toString("dd/MM")).arg(bitrate) :
-                                         tr("%1: hasta %2 Mbps").arg(QDate::currentDate().toString("dd/MM")).arg(m_NetworkBitrate);
+    static const char* qualities[] { "poor", "uneven", "smooth" };
+    QVariantMap step = m_NetworkSteps[m_NetworkStep].toMap();
+    step["quality"] = qualities[result.quality()];
+    step["stalls"] = result.stalls;
+    step["lost"] = result.lostPercent;
+    m_NetworkSteps[m_NetworkStep] = step;
+    qInfo() << "Network test:" << step["name"].toString() << "sent" << result.sentMbps << "received" << result.receivedMbps << "Mbps, lost"
+            << result.lostPercent << "%, jitter" << result.jitterMs << "ms, stalls" << result.stalls << step["quality"].toString();
+
+    if (m_NetworkStep == 0) {
+        m_FirstReceivedMbps = result.receivedMbps;
+    }
+    if (++m_NetworkStep < m_NetworkSteps.size()) {
+        measureStep(false);
+        return;
+    }
+    quitNetworkApp();
+    finishNetworkTest();
+}
+
+void ConsoleController::finishNetworkTest()
+{
+    m_NetworkPick.clear();
+    for (const QVariant& step : std::as_const(m_NetworkSteps)) {
+        if (step.toMap()["quality"] == "smooth") {
+            m_NetworkPick = step.toMap();
+        }
+    }
+    bool smooth = !m_NetworkPick.isEmpty();
+    if (!smooth) {
+        // The lowest resolution, with what did arrive
+        m_NetworkPick = m_NetworkSteps.first().toMap();
+        m_NetworkPick["kbps"] = qMin(m_NetworkPick["kbps"].toInt(), roundBitrate(m_FirstReceivedMbps / NETWORK_HEADROOM) * 1000);
+    }
+    m_NetworkPick["smooth"] = smooth;
+
+    m_NetworkSummary = (smooth ? tr("%1: hasta %2 a %3 fps") : tr("%1: ninguna fluida"))
+                       .arg(QDate::currentDate().toString("dd/MM"));
+    if (smooth) {
+        m_NetworkSummary = m_NetworkSummary.arg(m_NetworkPick["name"].toString()).arg(StreamingPreferences::get()->fps);
+    }
     QSettings().setValue("console/networksummary", m_NetworkSummary);
     m_NetworkState = "done";
     emit networkChanged();
+}
+
+void ConsoleController::useNetworkResult(int index)
+{
+    QVariantMap chosen = index < 0 ? m_NetworkPick : m_NetworkSteps.value(index).toMap();
+    if (chosen.isEmpty()) {
+        return;
+    }
+    StreamingPreferences* preferences = StreamingPreferences::get();
+    preferences->width = chosen["width"].toInt();
+    preferences->height = chosen["height"].toInt();
+    preferences->bitrateKbps = chosen["kbps"].toInt();
+    // Only networkPick may have a bitrate other than the recommended one
+    preferences->autoAdjustBitrate = index >= 0 || chosen["smooth"].toBool();
+    emit preferences->displayModeChanged();
+    emit preferences->bitrateChanged();
+    emit preferences->autoAdjustBitrateChanged();
+    preferences->save();
 }
 
 void ConsoleController::cancelNetworkTest()
@@ -1010,7 +1091,7 @@ void ConsoleController::scheduleCutoff()
             return;
         }
         if (!ok) {
-            fail(tr("El PC se está apagando, pero no se programó el corte del enchufe. %1").arg(error));
+            fail(tr("El PC se está apagando, pero no se programó el corte de corriente. %1").arg(error));
             return;
         }
         m_CutoffAt = QDateTime::currentDateTimeUtc().addSecs(m_CutoffMinutes * 60);

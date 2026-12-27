@@ -69,7 +69,8 @@ script:
                   entity_id: switch.CAMBIAR_ENCHUFE
 
   # Opcional. La aplicación manda además un paquete de red para despertar el
-  # televisor. KEY_POWER también apaga, así que solo se envía si sigue apagado.
+  # televisor. KEY_POWER también apaga, y el estado del televisor
+  # tarda hasta 10 s en actualizarse, así que se esperan 30 s antes de repetirla.
   tv_encender:
     alias: "TV: encender y poner HDMI"
     mode: single
@@ -82,17 +83,9 @@ script:
       # Si ya está encendido, quizá alguien lo está viendo
       - condition: template
         value_template: "{{ not is_state('media_player.CAMBIAR_TELEVISOR', 'on') }}"
-      - wait_template: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'on') }}"
-        timeout: "00:00:03"
-        continue_on_timeout: true
       - repeat:
-          while: "{{ not is_state('media_player.CAMBIAR_TELEVISOR', 'on') and repeat.index <= 5 }}"
+          while: "{{ not is_state('media_player.CAMBIAR_TELEVISOR', 'on') and repeat.index <= 3 }}"
           sequence:
-            - action: homeassistant.update_entity
-              continue_on_error: true
-              data:
-                entity_id: media_player.CAMBIAR_TELEVISOR
-            - delay: "00:00:01"
             - if: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'off') }}"
               then:
                 - action: remote.send_command
@@ -101,18 +94,26 @@ script:
                     entity_id: remote.CAMBIAR_TELEVISOR
                   data:
                     command: KEY_POWER
-            # Preguntar cada segundo es más rápido que esperar a Home Assistant
             - repeat:
-                until: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'on') or repeat.index >= 12 }}"
+                until: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'on') or repeat.index >= 15 }}"
                 sequence:
-                  - delay: "00:00:01"
+                  - delay: "00:00:02"
+                  # Sin esperar al estado, que llega tarde
+                  - if: "{{ repeat.index <= 5 }}"
+                    then:
+                      - action: media_player.select_source
+                        continue_on_error: true
+                        target:
+                          entity_id: media_player.CAMBIAR_TELEVISOR
+                        data:
+                          source: "HDMI"
                   - action: homeassistant.update_entity
                     continue_on_error: true
                     data:
                       entity_id: media_player.CAMBIAR_TELEVISOR
+      - delay: "00:00:01"
       - condition: template
         value_template: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'on') }}"
-      - delay: "00:00:01"
       - action: media_player.select_source
         target:
           entity_id: media_player.CAMBIAR_TELEVISOR

@@ -120,7 +120,7 @@ FocusScope {
         switch (page) {
         case "error": return ConsoleController.error
         case "setup": return qsTr("Abre Configuración para conectar Home Assistant y emparejar tu PC.")
-        case "shutdown": return qsTr("Se cerrarán todos los programas y perderás lo que no hayas guardado. El enchufe se cortará %1 minutos después.").arg(minutes)
+        case "shutdown": return qsTr("Se cerrarán todos los programas y perderás lo que no hayas guardado. Se le quitará la corriente %1 minutos después.").arg(minutes)
         case "other": return qsTr("%1 está abierto en el PC. Si lo cierras, perderás lo que no hayas guardado.").arg(otherAppName)
         case "quit": return qsTr("El PC se queda como está.")
         case "suggestion": return qsTr("Se perdió el %1 % de los fotogramas en esta partida. Bajar de %2 a %3 Mbps debería reducirlo.")
@@ -132,13 +132,13 @@ FocusScope {
         }
         if (page === "off") {
             return ConsoleController.cutoffSeconds > 0 ?
-                        qsTr("Al terminar la cuenta se corta el enchufe. Si juegas antes, se cancela.") :
+                        qsTr("Al terminar la cuenta, el PC se queda sin corriente. Si juegas antes, se cancela.") :
                         qsTr("Al jugar se enciende el enchufe y arranca el PC.")
         }
         switch (current) {
         case 0: return page === "paused" ? qsTr("Vuelve a %1, que sigue abierto en el PC.").arg(ConsoleController.appName) :
                                            qsTr("Entra directo a %1.").arg(ConsoleController.appName)
-        case 1: return qsTr("Cierra Windows y corta el enchufe %1 minutos después.").arg(minutes)
+        case 1: return qsTr("Cierra Windows y quita la corriente %1 minutos después.").arg(minutes)
         case 2: return qsTr("Video, audio, mando, enchufe y Home Assistant.")
         }
         return qsTr("Vuelve a macOS. El PC sigue encendido.")
@@ -154,7 +154,7 @@ FocusScope {
         case ConsoleController.PhaseLaunching:
         case ConsoleController.PhaseStreaming: return qsTr("Abriendo %1").arg(ConsoleController.appName)
         case ConsoleController.PhaseShuttingDown: return qsTr("Cerrando Windows")
-        case ConsoleController.PhaseScheduling: return qsTr("Programando el corte del enchufe")
+        case ConsoleController.PhaseScheduling: return qsTr("Programando el corte de corriente")
         case ConsoleController.PhaseWaitingOffline: return qsTr("Esperando a que el PC se apague")
         }
         return ""
@@ -443,7 +443,7 @@ FocusScope {
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("para cortar el enchufe")
+                text: qsTr("para quitar la corriente del PC")
                 color: "#c3cfbc"
                 font { family: consoleScene.mediumFont; pixelSize: 17 }
             }

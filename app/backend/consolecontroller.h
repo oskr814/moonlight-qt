@@ -51,12 +51,12 @@ public:
     // or "busy" if the PC has another app open, whose name is in networkError
     Q_PROPERTY(QString networkState MEMBER m_NetworkState NOTIFY networkChanged)
     Q_PROPERTY(QString networkError MEMBER m_NetworkError NOTIFY networkChanged)
-    Q_PROPERTY(bool networkEnough MEMBER m_NetworkEnough NOTIFY networkChanged)
-    Q_PROPERTY(int networkSent MEMBER m_NetworkSent NOTIFY networkChanged)
-    Q_PROPERTY(int networkReceived MEMBER m_NetworkReceived NOTIFY networkChanged)
-    Q_PROPERTY(double networkLost MEMBER m_NetworkLost NOTIFY networkChanged)
-    // Highest bitrate, in Mbps, that the network can carry with some room to spare
-    Q_PROPERTY(int networkBitrate MEMBER m_NetworkBitrate NOTIFY networkChanged)
+    // The resolutions tested, with: name, width, height, kbps, sent (Mbps), stalls, lost (%)
+    // and quality ("" before its turn, "smooth", "uneven", "poor" or "unknown")
+    Q_PROPERTY(QVariantList networkSteps MEMBER m_NetworkSteps NOTIFY networkChanged)
+    Q_PROPERTY(int networkStep MEMBER m_NetworkStep NOTIFY networkChanged)
+    // Best settings for this network: name, width, height, kbps, and whether it went smoothly
+    Q_PROPERTY(QVariantMap networkPick MEMBER m_NetworkPick NOTIFY networkChanged)
     Q_PROPERTY(QString networkSummary MEMBER m_NetworkSummary NOTIFY networkChanged)
     Q_PROPERTY(int networkSeconds READ networkSeconds CONSTANT)
 
@@ -105,6 +105,8 @@ public:
     // closeApp closes whatever is open on the PC first
     Q_INVOKABLE void measureNetwork(bool closeApp = false);
     Q_INVOKABLE void cancelNetworkTest();
+    // Changes the video settings to those of a resolution in networkSteps, or to networkPick if it's -1
+    Q_INVOKABLE void useNetworkResult(int index = -1);
     // Sets the bitrate, in Mbps, if it isn't 0. Either way, the suggestion goes away.
     Q_INVOKABLE void answerSuggestion(int bitrate);
 
@@ -144,6 +146,8 @@ private:
     void fail(const QString& error);
     void tick();
     static void launchCommand(NvHTTP& http, const NvComputer& host, int appId);
+    void measureStep(bool closeApp);
+    void finishNetworkTest();
     void failNetworkTest(const QString& error);
     void networkTestFinished(const NetworkTest::Result& result);
     void quitNetworkApp();
@@ -166,11 +170,10 @@ private:
     QStringList m_HostApps;
     QString m_NetworkState;
     QString m_NetworkError;
-    bool m_NetworkEnough = false;
-    int m_NetworkSent = 0;
-    int m_NetworkReceived = 0;
-    double m_NetworkLost = 0;
-    int m_NetworkBitrate = 0;
+    QVariantList m_NetworkSteps;
+    int m_NetworkStep = 0;
+    QVariantMap m_NetworkPick;
+    double m_FirstReceivedMbps = 0;
     QString m_NetworkSummary;
     QString m_NetworkAppName;
     bool m_NetworkHints = true;

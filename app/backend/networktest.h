@@ -19,9 +19,14 @@ public:
         double receivedMbps = 0;
         double lostPercent = 0;
         double jitterMs = 0;
+        // Tenths of a second in which much of the data was missing: a hitch in the game
+        int stalls = 0;
 
         // Whether the network carried it all
         bool enough() const { return ok && lostPercent < 0.5 && receivedMbps > sentMbps * 0.95; }
+
+        enum Quality { Poor, Uneven, Smooth };
+        Quality quality() const;
     };
 
     explicit NetworkTest(QObject* parent = nullptr);

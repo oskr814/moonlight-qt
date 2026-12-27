@@ -136,9 +136,9 @@ FocusScope {
     }
 
     readonly property var networkRows: [
-        action(qsTr("Medir mi red"), qsTr("Comprueba si tu red aguanta los %1 Mbps que usas. Tarda unos 10 segundos.").arg(StreamingPreferences.bitrateKbps / 1000),
+        action(qsTr("Medir mi red"), qsTr("Prueba 720p, 1080p, 1440p y 4K a %1 fps y te dice cuál usar. Tarda medio minuto.").arg(StreamingPreferences.fps),
                qsTr("Medir"), measure),
-        action(qsTr("Última medición"), qsTr("Mide de nuevo si cambias de router, mueves el Mac o subes el bitrate."),
+        action(qsTr("Última medición"), qsTr("Mide de nuevo si cambias de router, mueves el Mac o cambias los fotogramas por segundo."),
                ConsoleController.networkSummary || qsTr("Sin medir"), measure),
         toggle(qsTr("Avisar si la red no alcanza"), qsTr("Al volver del juego, propone un bitrate menor si se perdieron fotogramas."),
                ConsoleController.networkHints, function(on) { ConsoleController.networkHints = on }),
@@ -165,7 +165,7 @@ FocusScope {
     readonly property var powerRows: [
         toggle(qsTr("Jugar al abrir la aplicación"), qsTr("Enciende el PC y entra a jugar sin pasar por el menú."),
                ConsoleController.autoStart, function(on) { ConsoleController.autoStart = on }),
-        number(qsTr("Cortar el enchufe tras apagar"), qsTr("Home Assistant solo corta si el PC ya no consume."),
+        number(qsTr("Quitar la corriente tras apagar"), qsTr("Home Assistant solo la quita si el PC ya no consume."),
                ConsoleController.cutoffMinutes, 5, 120, 5, qsTr("min"), function(value) { ConsoleController.cutoffMinutes = value }),
         number(qsTr("Tiempo máximo de arranque"), qsTr("Cuánto esperar antes de mostrar un error."),
                ConsoleController.bootTimeout, 60, 600, 30, qsTr("s"), function(value) { ConsoleController.bootTimeout = value }),
@@ -224,7 +224,7 @@ FocusScope {
             token,
             text(qsTr("Script para encender"), qsTr("Enciende el enchufe del PC."),
                  ConsoleController.powerOnScript, function(value) { ConsoleController.powerOnScript = value }),
-            text(qsTr("Script para cortar"), qsTr("Programa el corte del enchufe."),
+            text(qsTr("Script para cortar"), qsTr("Programa el corte de corriente."),
                  ConsoleController.cutoffScript, function(value) { ConsoleController.cutoffScript = value }),
             text(qsTr("Temporizador"), qsTr("Lleva la cuenta hasta el corte."),
                  ConsoleController.cutoffTimer, function(value) { ConsoleController.cutoffTimer = value })

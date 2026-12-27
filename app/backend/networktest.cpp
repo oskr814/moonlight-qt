@@ -1,5 +1,6 @@
 #include "networktest.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
@@ -47,7 +48,7 @@ void NetworkTest::start(const QString& address, int mbps, int seconds, int port)
     // Datagrams as big as those of the video, sent by the PC
     m_Arguments = { "--client", address, "--port", QString::number(port), "--udp", "--reverse",
                     "--bitrate", QString::number(mbps) + "M", "--length", "1392",
-                    "--time", QString::number(seconds), "--connect-timeout", "3000", "--json" };
+                    "--time", QString::number(seconds), "--interval", "0.1", "--connect-timeout", "3000", "--json" };
     attempt();
 }
 
@@ -65,6 +66,14 @@ void NetworkTest::cancel()
         m_Process.waitForFinished(1000);
         m_Process.readAllStandardOutput();
     }
+}
+
+NetworkTest::Result::Quality NetworkTest::Result::quality() const
+{
+    if (!ok || lostPercent >= 2 || receivedMbps < sentMbps * 0.9) {
+        return Poor;
+    }
+    return enough() && stalls == 0 && jitterMs < 5 ? Smooth : Uneven;
 }
 
 NetworkTest::Result NetworkTest::parse(const QByteArray& output, double sentMbps)
@@ -87,5 +96,15 @@ NetworkTest::Result NetworkTest::parse(const QByteArray& output, double sentMbps
     result.jitterMs = sum["jitter_ms"].toDouble();
     // The total may be what was sent, so take the losses into account
     result.receivedMbps = qMin(sum["bits_per_second"].toDouble() / 1e6, sentMbps * (1 - result.lostPercent / 100));
+
+    const QJsonArray intervals = root["intervals"].toArray();
+    // The first one includes the start of the test, and the last one may be too short
+    for (int i = 1; i < intervals.size(); i++) {
+        QJsonObject slot = intervals[i].toObject()["sum"].toObject();
+        if (slot["seconds"].toDouble() > 0.05 &&
+                (slot["bits_per_second"].toDouble() / 1e6 < sentMbps * 0.7 || slot["lost_percent"].toDouble() > 5)) {
+            result.stalls++;
+        }
+    }
     return result;
 }
