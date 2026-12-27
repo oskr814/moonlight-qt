@@ -7,11 +7,7 @@ Un Mac y un mando convertidos en consola: enciende el PC, entra en Steam Big Pic
 
 *An unofficial fork of Moonlight PC that turns a Mac into a game console, powered by Home Assistant. The interface and docs are in Spanish.*
 
-![Menú principal](docs/consola/img/menu.jpg)
-
-| Arranque | Apagado |
-|---|---|
-| ![Encendiendo el PC](docs/consola/img/arranque.jpg) | ![Cuenta atrás hasta quitar la corriente](docs/consola/img/apagado.jpg) |
+![Recorrido: el botón del mando enciende el televisor y el PC, la app abre Steam Big Picture, Start + Select + L1 + R1 vuelve al menú, Apagar PC cierra Windows y a los 30 minutos el enchufe corta la corriente](docs/consola/img/consola.gif)
 
 ## La idea
 
