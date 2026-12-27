@@ -13,6 +13,29 @@ Un Mac y un mando convertidos en consola: enciende el PC, entra en Steam Big Pic
 |---|---|
 | ![Encendiendo el PC](docs/consola/img/arranque.jpg) | ![Cuenta atrás hasta quitar la corriente](docs/consola/img/apagado.jpg) |
 
+## La idea
+
+Que jugar en el PC desde el sofá sea como usar una consola: un botón para empezar y otro para terminar, sin teclado, sin levantarse y sin dejar el PC consumiendo.
+
+```mermaid
+flowchart TD
+    A([Mantienes pulsado el botón del mando]) --> B[El Mac abre Moonlight Consola]
+    B --> C[Se enciende el televisor<br/>y pasa a HDMI]
+    B --> D[El enchufe da corriente<br/>y el PC arranca]
+    C --> E{{Steam Big Picture en el televisor}}
+    D --> E
+    E --> F([Juegas])
+    F -->|Start + Select + L1 + R1| G[Menú]
+    G -->|Continuar| F
+    G -->|Apagar PC| H[Windows se cierra]
+    H --> I[A los 30 minutos,<br/>el enchufe corta la corriente]
+    I -.->|la próxima vez| A
+```
+
+El Mac dirige, Home Assistant controla el enchufe y el televisor, y el PC ejecuta los juegos.
+
+## Qué incluye
+
 - **Todo con el mando:** una pulsación larga abre la aplicación, enciende el televisor y el PC, y entra a jugar.
 - **Apagado completo:** cierra Windows y, después, Home Assistant quita la corriente si el PC ya no consume.
 - **Medición de la red:** prueba de 720p a 4K y recomienda la resolución y el bitrate.
