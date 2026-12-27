@@ -3,6 +3,7 @@ import QtQuick.Controls
 
 import ComputerManager 1.0
 import ConsoleController 1.0
+import StreamingPreferences 1.0
 
 FocusScope {
     id: consoleView
@@ -53,6 +54,9 @@ FocusScope {
         if (!ConsoleController.configured) {
             return "setup"
         }
+        if (ConsoleController.suggestedBitrate > 0) {
+            return "suggestion"
+        }
         return !ConsoleController.hostOnline ? "off" : ConsoleController.appRunning ? "paused" : "menu"
     }
 
@@ -86,6 +90,10 @@ FocusScope {
             }}]
         case "quit":
             return [cancel, quit]
+        case "suggestion":
+            return [{ "text": qsTr("Bajar a %1 Mbps").arg(ConsoleController.suggestedBitrate),
+                      "run": function() { ConsoleController.answerSuggestion(ConsoleController.suggestedBitrate) } },
+                    { "text": qsTr("Dejarlo en %1 Mbps").arg(StreamingPreferences.bitrateKbps / 1000), "run": goBack }]
         }
         return []
     }
@@ -102,6 +110,7 @@ FocusScope {
         case "shutdown": return qsTr("¿Apagar el PC?")
         case "other": return qsTr("Hay otra cosa abierta")
         case "quit": return qsTr("¿Salir de la app?")
+        case "suggestion": return qsTr("La red se quedó corta")
         }
         return ""
     }
@@ -114,6 +123,9 @@ FocusScope {
         case "shutdown": return qsTr("Se cerrarán todos los programas y perderás lo que no hayas guardado. El enchufe se cortará %1 minutos después.").arg(minutes)
         case "other": return qsTr("%1 está abierto en el PC. Si lo cierras, perderás lo que no hayas guardado.").arg(otherAppName)
         case "quit": return qsTr("El PC se queda como está.")
+        case "suggestion": return qsTr("Se perdió el %1 % de los fotogramas en esta partida. Bajar de %2 a %3 Mbps debería reducirlo.")
+                                  .arg(Number(ConsoleController.lostFrames).toLocaleString(Qt.locale("es"), "f", 1))
+                                  .arg(StreamingPreferences.bitrateKbps / 1000).arg(ConsoleController.suggestedBitrate)
         }
         if (ConsoleController.notice !== "" && current === 0) {
             return ConsoleController.notice
@@ -176,6 +188,9 @@ FocusScope {
     function goBack() {
         if (question !== "") {
             question = ""
+        }
+        else if (page === "suggestion") {
+            ConsoleController.answerSuggestion(0)
         }
         else if (page === "error" || cancellable) {
             ConsoleController.cancel()
@@ -285,6 +300,7 @@ FocusScope {
             case "setup": return "off"
             case "shutdown":
             case "other":
+            case "suggestion":
             case "quit": return "confirm"
             }
             return "menu"
@@ -449,7 +465,7 @@ FocusScope {
             ConsoleHint {
                 button: "B"
                 text: consoleView.question !== "" ? qsTr("Cancelar") :
-                      consoleView.page === "error" ? qsTr("Volver") : qsTr("Salir")
+                      consoleView.page === "error" || consoleView.page === "suggestion" ? qsTr("Volver") : qsTr("Salir")
                 onClicked: consoleView.goBack()
             }
         }

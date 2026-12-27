@@ -9,15 +9,22 @@ Rectangle {
     signal hovered()
     signal clicked()
 
-    width: label.implicitWidth + 44
+    width: ink.tightBoundingRect.width + 43
     height: 52
     radius: 26
     color: current ? "#f2ffe9" : "#00f2ffe9"
     Behavior on color { ColorAnimation { duration: 150 } }
 
+    // Letters come with some room around them, which isn't the same on both sides
+    TextMetrics {
+        id: ink
+        font: label.font
+        text: button.text
+    }
+
     Text {
         id: label
-        x: 22
+        x: 21.5 - ink.tightBoundingRect.x
         anchors.verticalCenter: parent.verticalCenter
         text: button.text
         textFormat: Text.PlainText

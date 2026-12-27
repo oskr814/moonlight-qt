@@ -1,6 +1,7 @@
 #pragma once
 
 #include "homeassistantclient.h"
+#include "networktest.h"
 #include "computermanager.h"
 #include "streaming/session.h"
 
@@ -46,7 +47,29 @@ public:
     Q_PROPERTY(bool configured READ configured NOTIFY changed)
     Q_PROPERTY(int cutoffSeconds READ cutoffSeconds NOTIFY changed)
 
+    // Network test: "", "starting", "measuring", "done", "error",
+    // or "busy" if the PC has another app open, whose name is in networkError
+    Q_PROPERTY(QString networkState MEMBER m_NetworkState NOTIFY networkChanged)
+    Q_PROPERTY(QString networkError MEMBER m_NetworkError NOTIFY networkChanged)
+    Q_PROPERTY(bool networkEnough MEMBER m_NetworkEnough NOTIFY networkChanged)
+    Q_PROPERTY(int networkSent MEMBER m_NetworkSent NOTIFY networkChanged)
+    Q_PROPERTY(int networkReceived MEMBER m_NetworkReceived NOTIFY networkChanged)
+    Q_PROPERTY(double networkLost MEMBER m_NetworkLost NOTIFY networkChanged)
+    // Highest bitrate, in Mbps, that the network can carry with some room to spare
+    Q_PROPERTY(int networkBitrate MEMBER m_NetworkBitrate NOTIFY networkChanged)
+    Q_PROPERTY(QString networkSummary MEMBER m_NetworkSummary NOTIFY networkChanged)
+    Q_PROPERTY(int networkSeconds READ networkSeconds CONSTANT)
+
+    // Names of the apps in Sunshine
+    Q_PROPERTY(QStringList hostApps MEMBER m_HostApps NOTIFY hostAppsChanged)
+
+    // Lower bitrate, in Mbps, to suggest after a session that lost frames. 0 if there's none.
+    Q_PROPERTY(int suggestedBitrate MEMBER m_SuggestedBitrate NOTIFY changed)
+    Q_PROPERTY(double lostFrames MEMBER m_LostFrames NOTIFY changed)
+
     // Settings
+    Q_PROPERTY(QString networkAppName MEMBER m_NetworkAppName NOTIFY settingsChanged)
+    Q_PROPERTY(bool networkHints MEMBER m_NetworkHints NOTIFY settingsChanged)
     Q_PROPERTY(QString haUrl MEMBER m_HaUrl NOTIFY settingsChanged)
     Q_PROPERTY(bool hasToken READ hasToken NOTIFY settingsChanged)
     Q_PROPERTY(QString powerOnScript MEMBER m_PowerOnScript NOTIFY settingsChanged)
@@ -77,6 +100,14 @@ public:
     // error is empty if the user ended the stream normally.
     Q_INVOKABLE void sessionEnded(bool connected, const QString& error);
 
+    // Asks Sunshine for its apps, since the known ones may be out of date
+    Q_INVOKABLE void refreshHostApps();
+    // closeApp closes whatever is open on the PC first
+    Q_INVOKABLE void measureNetwork(bool closeApp = false);
+    Q_INVOKABLE void cancelNetworkTest();
+    // Sets the bitrate, in Mbps, if it isn't 0. Either way, the suggestion goes away.
+    Q_INVOKABLE void answerSuggestion(int bitrate);
+
     Q_INVOKABLE void saveSettings();
     Q_INVOKABLE bool setToken(const QString& token);
     Q_INVOKABLE void testConnection();
@@ -94,11 +125,14 @@ public:
     QString hostName() const;
     bool configured() const;
     int cutoffSeconds() const;
+    int networkSeconds() const;
     bool hasToken() const { return !m_Token.isEmpty(); }
 
 signals:
     void changed();
     void settingsChanged();
+    void networkChanged();
+    void hostAppsChanged();
     void sessionCreated(QString appName, Session* session);
     void otherAppRunning(QString appName);
     void connectionTested(bool ok, QString message);
@@ -109,6 +143,10 @@ private:
     void setPhase(Phase phase);
     void fail(const QString& error);
     void tick();
+    static void launchCommand(NvHTTP& http, const NvComputer& host, int appId);
+    void failNetworkTest(const QString& error);
+    void networkTestFinished(const NetworkTest::Result& result);
+    void quitNetworkApp();
     void probeHost();
     void powerOn();
     void hostReady();
@@ -121,6 +159,23 @@ private:
 
     ComputerManager* m_ComputerManager = nullptr;
     HomeAssistantClient m_HomeAssistant;
+    NetworkTest m_NetworkTest;
+    // Incremented to discard the results of an abandoned test
+    int m_NetworkRun = 0;
+    int m_NetworkAppId = 0;
+    QStringList m_HostApps;
+    QString m_NetworkState;
+    QString m_NetworkError;
+    bool m_NetworkEnough = false;
+    int m_NetworkSent = 0;
+    int m_NetworkReceived = 0;
+    double m_NetworkLost = 0;
+    int m_NetworkBitrate = 0;
+    QString m_NetworkSummary;
+    QString m_NetworkAppName;
+    bool m_NetworkHints = true;
+    int m_SuggestedBitrate = 0;
+    double m_LostFrames = 0;
     QTimer m_Ticker;
     QElapsedTimer m_PhaseTimer;
     QElapsedTimer m_SequenceTimer;

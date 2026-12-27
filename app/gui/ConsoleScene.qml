@@ -5,7 +5,7 @@ import QtQuick
 Item {
     id: scene
 
-    // "boot", "menu", "confirm", "stopping", "off", "error", "settings" or "pairing"
+    // "boot", "menu", "confirm", "stopping", "off", "error", "settings", "pairing" or "measuring"
     property string mode: "menu"
     // Progress of the boot sequence, from 0 to 3
     property int step: 0
@@ -14,6 +14,8 @@ Item {
     property bool dimmed: false
     // Time left until the plug is cut, from 0 to 1
     property real cutoff: 0
+    // Progress of the network test, from 0 to 1
+    property real measured: 0
     property string status: ""
     // Another app is in front, so there's no need to animate the menus
     property bool resting: false
@@ -54,6 +56,7 @@ Item {
         case "off": return 2.3
         case "error": return 0.75
         case "pairing": return 2
+        case "measuring": return 2.2
         }
         return dimmed ? 1.75 : 0.42
     }
@@ -66,6 +69,7 @@ Item {
         case "off": return cutoff
         case "error": return 0.62
         case "pairing": return 0.22
+        case "measuring": return measured
         }
         return 1
     }

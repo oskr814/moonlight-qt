@@ -22,6 +22,18 @@
 #define TV_WAKE_INTERVAL_MS 2000
 // Opening the app, activating it and playing usually happen together
 #define TV_REPEAT_MS 60000
+#define NETWORK_TEST_SECONDS 8
+// Games come in bursts, so the network should carry this much more than the bitrate
+#define NETWORK_HEADROOM 1.5
+// About a minute of video, to leave out sessions that say little about the network
+#define MIN_FRAMES_FOR_HINT 3600
+#define MIN_LOST_PERCENT_FOR_HINT 1.0
+
+// In steps of 5 Mbps, like the setting
+static int roundBitrate(double mbps)
+{
+    return qMax(5, int(mbps / 5) * 5);
+}
 
 // Accepts any separator. Returns an empty array if the address isn't valid.
 static QByteArray parseMac(const QString& text)
@@ -48,6 +60,9 @@ ConsoleController::ConsoleController(QObject* parent)
     m_BootTimeout = settings.value("boottimeout", 180).toInt();
     m_SettleSeconds = settings.value("settleseconds", 15).toInt();
     m_AutoStart = settings.value("autostart", true).toBool();
+    m_NetworkAppName = settings.value("networkapp", "Medir red").toString();
+    m_NetworkHints = settings.value("networkhints", true).toBool();
+    m_NetworkSummary = settings.value("networksummary").toString();
     m_TvEnabled = settings.value("tvenabled", false).toBool();
     m_TvScript = settings.value("tvscript", "script.tv_encender").toString();
     m_TvMac = settings.value("tvmac").toString();
@@ -55,6 +70,7 @@ ConsoleController::ConsoleController(QObject* parent)
     m_Token = qEnvironmentVariable("CONSOLA_HA_TOKEN");
     m_Ready = !m_Token.isEmpty();
     applyHaSettings();
+    connect(&m_NetworkTest, &NetworkTest::finished, this, &ConsoleController::networkTestFinished);
 
     m_Ticker.setInterval(1000);
     connect(&m_Ticker, &QTimer::timeout, this, &ConsoleController::tick);
@@ -119,7 +135,7 @@ void ConsoleController::applyHaSettings()
 void ConsoleController::saveSettings()
 {
     // The A button types a space when a text field has the focus
-    for (QString* text : { &m_HaUrl, &m_PowerOnScript, &m_CutoffScript, &m_CutoffTimer, &m_AppName, &m_ShutdownAppName, &m_TvScript, &m_TvMac }) {
+    for (QString* text : { &m_HaUrl, &m_PowerOnScript, &m_CutoffScript, &m_CutoffTimer, &m_AppName, &m_ShutdownAppName, &m_TvScript, &m_TvMac, &m_NetworkAppName }) {
         *text = text->trimmed();
     }
 
@@ -136,6 +152,8 @@ void ConsoleController::saveSettings()
     settings.setValue("boottimeout", m_BootTimeout);
     settings.setValue("settleseconds", m_SettleSeconds);
     settings.setValue("autostart", m_AutoStart);
+    settings.setValue("networkapp", m_NetworkAppName);
+    settings.setValue("networkhints", m_NetworkHints);
     settings.setValue("tvenabled", m_TvEnabled);
     settings.setValue("tvscript", m_TvScript);
     settings.setValue("tvmac", m_TvMac);
@@ -614,6 +632,13 @@ void ConsoleController::sessionEnded(bool connected, const QString& error)
         return;
     }
 
+    if (connected && m_NetworkHints && Session::s_TotalFrames >= MIN_FRAMES_FOR_HINT) {
+        m_LostFrames = 100.0 * Session::s_LostFrames / Session::s_TotalFrames;
+        int bitrate = StreamingPreferences::get()->bitrateKbps / 1000;
+        int lower = roundBitrate(bitrate * 0.75);
+        m_SuggestedBitrate = m_LostFrames >= MIN_LOST_PERCENT_FOR_HINT && lower < bitrate ? lower : 0;
+    }
+
     if (connected || error.isEmpty()) {
         m_Notice = error;
         setPhase(PhaseMenu);
@@ -675,6 +700,241 @@ void ConsoleController::quitRunningAppAndPlay()
     });
 }
 
+// Runs the command of a Sunshine app, without connecting to the stream that comes with it
+void ConsoleController::launchCommand(NvHTTP& http, const NvComputer& copy, int appId)
+{
+    STREAM_CONFIGURATION config;
+    LiInitializeStreamConfiguration(&config);
+    config.width = 1280;
+    config.height = 720;
+    config.fps = 30;
+    config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
+    config.supportedVideoFormats = VIDEO_FORMAT_H264;
+    RAND_bytes(reinterpret_cast<unsigned char*>(config.remoteInputAesKey), sizeof(config.remoteInputAesKey));
+    RAND_bytes(reinterpret_cast<unsigned char*>(config.remoteInputAesIv), 4);
+
+    QString sessionUrl;
+    http.startApp("launch", copy.isNvidiaServerSoftware, appId, &config,
+                  false, false, 0, false, sessionUrl);
+}
+
+int ConsoleController::networkSeconds() const
+{
+    return NETWORK_TEST_SECONDS;
+}
+
+void ConsoleController::refreshHostApps()
+{
+    NvComputer* host = findHost();
+    NvComputer copy;
+    QStringList names;
+    if (host) {
+        QReadLocker lock(&host->lock);
+        copy = *host;
+        for (const NvApp& app : std::as_const(host->appList)) {
+            names.append(app.name);
+        }
+    }
+    m_HostApps = names;
+    emit hostAppsChanged();
+    if (!host || copy.state != NvComputer::CS_ONLINE || copy.activeAddress.isNull()) {
+        return;
+    }
+
+    QThreadPool::globalInstance()->start([this, copy]() mutable {
+        QStringList names;
+        try {
+            const auto apps = NvHTTP(&copy).getAppList();
+            for (const NvApp& app : apps) {
+                names.append(app.name);
+            }
+        } catch (const GfeHttpResponseException& e) {
+            qWarning() << "Unable to list the apps:" << e.toQString();
+        } catch (const QtNetworkReplyException& e) {
+            qWarning() << "Unable to list the apps:" << e.toQString();
+        }
+        QMetaObject::invokeMethod(this, [this, names]() {
+            if (!names.isEmpty() && names != m_HostApps) {
+                m_HostApps = names;
+                emit hostAppsChanged();
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ConsoleController::measureNetwork(bool closeApp)
+{
+    if (m_Phase != PhaseMenu || m_NetworkState == "starting" || m_NetworkState == "measuring") {
+        return;
+    }
+
+    int run = ++m_NetworkRun;
+    m_NetworkError.clear();
+    m_NetworkSent = qRound(StreamingPreferences::get()->bitrateKbps / 1000.0 * NETWORK_HEADROOM);
+    m_NetworkState = "starting";
+    emit networkChanged();
+
+    NvComputer* host = findHost();
+    if (!host || !hostOnline()) {
+        failNetworkTest(tr("El PC está apagado. Enciéndelo con Jugar, vuelve al menú y mide entonces."));
+        return;
+    }
+
+    NvComputer copy;
+    {
+        QReadLocker lock(&host->lock);
+        copy = *host;
+    }
+    QString name = m_NetworkAppName;
+    QThreadPool::globalInstance()->start([this, run, copy, name, closeApp]() mutable {
+        QString error, openApp;
+        bool busy = false;
+        int appId = 0;
+        try {
+            NvHTTP http(&copy);
+            const auto apps = http.getAppList();
+            for (const NvApp& app : apps) {
+                if (app.name.trimmed().compare(name.trimmed(), Qt::CaseInsensitive) == 0) {
+                    appId = app.id;
+                }
+            }
+            int current = NvHTTP::getCurrentGame(http.getServerInfo(NvHTTP::NVLL_ERROR));
+            for (const NvApp& app : apps) {
+                if (app.id == current) {
+                    openApp = app.name;
+                }
+            }
+            if (appId != 0 && current != 0 && (closeApp || current == appId)) {
+                // Either the user agreed, or it's left over from a test that never got to connect
+                http.quitApp();
+            }
+            else {
+                busy = current != 0;
+            }
+            if (!busy && appId != 0) {
+                launchCommand(http, copy, appId);
+            }
+        } catch (const GfeHttpResponseException& e) {
+            error = e.toQString();
+        } catch (const QtNetworkReplyException& e) {
+            error = e.toQString();
+        }
+
+        QMetaObject::invokeMethod(this, [this, run, copy, busy, error, appId, name, openApp]() {
+            m_NetworkAppId = appId;
+            if (run != m_NetworkRun) {
+                if (error.isEmpty() && !busy) {
+                    quitNetworkApp();
+                }
+                return;
+            }
+            if (!error.isEmpty()) {
+                failNetworkTest(tr("El PC no pudo empezar la medición: %1").arg(error));
+                return;
+            }
+            if (appId == 0) {
+                failNetworkTest(tr("Sunshine no tiene la aplicación \"%1\". Elige otra en Configuración, en la sección Red.").arg(name));
+                return;
+            }
+            if (busy) {
+                m_NetworkError = openApp.isEmpty() ? tr("Otra aplicación") : openApp;
+                m_NetworkState = "busy";
+                emit networkChanged();
+                return;
+            }
+            m_NetworkState = "measuring";
+            emit networkChanged();
+            m_NetworkTest.start(copy.activeAddress.address(), m_NetworkSent, NETWORK_TEST_SECONDS);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ConsoleController::failNetworkTest(const QString& error)
+{
+    qWarning() << "Network test failed:" << error;
+    m_NetworkError = error;
+    m_NetworkState = "error";
+    emit networkChanged();
+}
+
+void ConsoleController::networkTestFinished(const NetworkTest::Result& result)
+{
+    quitNetworkApp();
+    if (!result.ok) {
+        qWarning() << "iperf3:" << result.error;
+        failNetworkTest(tr("El PC no respondió a la medición. Comprueba que iperf3 esté instalado y que el Firewall de Windows le permita recibir conexiones."));
+        return;
+    }
+
+    qInfo() << "Network test: sent" << result.sentMbps << "received" << result.receivedMbps
+            << "Mbps, lost" << result.lostPercent << "%, jitter" << result.jitterMs << "ms";
+    int bitrate = qRound(StreamingPreferences::get()->bitrateKbps / 1000.0);
+    m_NetworkEnough = result.enough();
+    m_NetworkReceived = qRound(result.receivedMbps);
+    m_NetworkLost = result.lostPercent;
+    m_NetworkBitrate = m_NetworkEnough ? bitrate : qMin(bitrate, roundBitrate(result.receivedMbps / NETWORK_HEADROOM));
+    m_NetworkSummary = m_NetworkEnough ? tr("%1: aguanta %2 Mbps").arg(QDate::currentDate().toString("dd/MM")).arg(bitrate) :
+                                         tr("%1: hasta %2 Mbps").arg(QDate::currentDate().toString("dd/MM")).arg(m_NetworkBitrate);
+    QSettings().setValue("console/networksummary", m_NetworkSummary);
+    m_NetworkState = "done";
+    emit networkChanged();
+}
+
+void ConsoleController::cancelNetworkTest()
+{
+    // While it's starting, the app is closed as soon as the PC has opened it
+    bool measuring = m_NetworkState == "measuring";
+    m_NetworkRun++;
+    m_NetworkTest.cancel();
+    m_NetworkState.clear();
+    emit networkChanged();
+    if (measuring) {
+        quitNetworkApp();
+    }
+}
+
+// The app ends by itself after a test. This is for the tests that didn't get that far.
+void ConsoleController::quitNetworkApp()
+{
+    NvComputer* host = findHost();
+    if (!host || m_NetworkAppId == 0) {
+        return;
+    }
+
+    NvComputer copy;
+    {
+        QReadLocker lock(&host->lock);
+        copy = *host;
+    }
+    int appId = m_NetworkAppId;
+    QThreadPool::globalInstance()->start([copy, appId]() mutable {
+        try {
+            NvHTTP http(&copy);
+            if (NvHTTP::getCurrentGame(http.getServerInfo(NvHTTP::NVLL_ERROR)) == appId) {
+                http.quitApp();
+            }
+        } catch (const GfeHttpResponseException& e) {
+            qWarning() << "Unable to close the network test:" << e.toQString();
+        } catch (const QtNetworkReplyException& e) {
+            qWarning() << "Unable to close the network test:" << e.toQString();
+        }
+    });
+}
+
+void ConsoleController::answerSuggestion(int bitrate)
+{
+    if (bitrate > 0) {
+        StreamingPreferences* preferences = StreamingPreferences::get();
+        preferences->autoAdjustBitrate = false;
+        preferences->bitrateKbps = bitrate * 1000;
+        emit preferences->autoAdjustBitrateChanged();
+        emit preferences->bitrateChanged();
+        preferences->save();
+    }
+    m_SuggestedBitrate = 0;
+    emit changed();
+}
+
 void ConsoleController::shutDown()
 {
     if (m_Phase != PhaseMenu) {
@@ -717,20 +977,7 @@ void ConsoleController::shutDown()
                 http.quitApp();
             }
 
-            // Launching the app runs its command. We never connect to the stream that it offers.
-            STREAM_CONFIGURATION config;
-            LiInitializeStreamConfiguration(&config);
-            config.width = 1280;
-            config.height = 720;
-            config.fps = 30;
-            config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
-            config.supportedVideoFormats = VIDEO_FORMAT_H264;
-            RAND_bytes(reinterpret_cast<unsigned char*>(config.remoteInputAesKey), sizeof(config.remoteInputAesKey));
-            RAND_bytes(reinterpret_cast<unsigned char*>(config.remoteInputAesIv), 4);
-
-            QString sessionUrl;
-            http.startApp("launch", copy.isNvidiaServerSoftware, appId, &config,
-                          false, false, 0, false, sessionUrl);
+            launchCommand(http, copy, appId);
         } catch (const GfeHttpResponseException& e) {
             error = e.toQString();
         } catch (const QtNetworkReplyException& e) {

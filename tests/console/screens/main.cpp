@@ -39,6 +39,16 @@ public:
     P(QString, cutoffTimer, "timer.pc_corte") P(QString, shutdownAppName, "Apagar PC") P(int, bootTimeout, 360)
     P(int, settleSeconds, 15) P(bool, tvEnabled, true) P(QString, tvScript, "script.tv_encender") P(QString, tvMac, "00:00:00:00:00:00")
 
+    P(QString, networkState, "") P(QString, networkError, "") P(bool, networkEnough, true) P(int, networkSent, 60)
+    P(int, networkReceived, 60) P(double, networkLost, 0) P(int, networkBitrate, 40) P(QString, networkSummary, "")
+    P(int, networkSeconds, 8) P(QString, networkAppName, "Medir red") P(bool, networkHints, true)
+    P(QStringList, hostApps, QStringList({"Apagar PC", "Desktop", "Steam Big Picture", "Test Network"}))
+    Q_INVOKABLE void refreshHostApps() { call("refreshHostApps"); }
+    P(int, suggestedBitrate, 0) P(double, lostFrames, 0)
+
+    Q_INVOKABLE void measureNetwork(bool closeApp) { call(closeApp ? "measureNetwork closing" : "measureNetwork"); networkState = "starting"; emit changed(); }
+    Q_INVOKABLE void cancelNetworkTest() { call("cancelNetworkTest"); networkState = ""; emit changed(); }
+    Q_INVOKABLE void answerSuggestion(int bitrate) { printf("call answerSuggestion %d\n", bitrate); suggestedBitrate = 0; emit changed(); }
     Q_INVOKABLE void saveSettings() { call("saveSettings"); }
     Q_INVOKABLE bool setToken(const QString& token) { call(qPrintable("setToken " + token)); return true; }
     Q_INVOKABLE void testConnection() { emit connectionTested(true, "Conexión correcta: se encontraron los tres scripts y el temporizador."); }

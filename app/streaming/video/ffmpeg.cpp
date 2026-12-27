@@ -303,6 +303,8 @@ void FFmpegVideoDecoder::reset()
 
     if (m_CurrentTestMode != TestMode::TestFrameOnly) {
         logVideoStats(m_GlobalVideoStats, "Global video stats");
+        Session::s_TotalFrames += m_GlobalVideoStats.totalFrames;
+        Session::s_LostFrames += m_GlobalVideoStats.networkDroppedFrames;
     }
     else {
         // Test-only decoders can't have any frames submitted

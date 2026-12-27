@@ -9,10 +9,10 @@ import datetime, http.server, json, os, ssl, subprocess, sys, tempfile, threadin
 from urllib.parse import parse_qs, urlparse
 
 HTTP, HTTPS, HA = 48989, 48984, 48123
-APPS = [("Desktop", 1), ("Steam Big Picture", 2), ("Apagar PC", 3)]
+APPS = [("Desktop", 1), ("Steam Big Picture", 2), ("Apagar PC", 3), ("Test Network", 4)]
 DEFAULT_APP = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "../../../moonlight-consola-build/dist/Moonlight Consola.app")
-state = {"on": False, "cutoff": None}
+state = {"on": False, "cutoff": None, "iperf": None, "open": 0}
 
 
 def log(text):
@@ -26,6 +26,10 @@ def later(seconds, on, text):
     timer = threading.Timer(seconds, run)
     timer.daemon = True
     timer.start()
+
+
+def measuring():
+    return state["iperf"] is not None and state["iperf"].poll() is None
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -46,21 +50,33 @@ class Sunshine(Handler):
         url = urlparse(self.path)
         ok = '<?xml version="1.0"?><root status_code="200">%s</root>'
         if url.path == "/serverinfo":
+            current = 4 if measuring() else state["open"]
             self.reply(ok % (
                 "<hostname>PC simulado</hostname><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion>"
                 "<uniqueid>PC-SIMULADO</uniqueid><HttpsPort>%d</HttpsPort><ExternalPort>%d</ExternalPort>"
                 "<mac>00:00:00:00:00:00</mac><LocalIP>127.0.0.1</LocalIP><ServerCodecModeSupport>3</ServerCodecModeSupport>"
-                "<PairStatus>1</PairStatus><currentgame>0</currentgame><state>SUNSHINE_SERVER_FREE</state>" % (HTTPS, HTTP)))
+                "<PairStatus>1</PairStatus><currentgame>%d</currentgame><state>SUNSHINE_SERVER_%s</state>" % (HTTPS, HTTP, current, "BUSY" if current else "FREE")))
         elif url.path == "/applist":
             self.reply(ok % "".join("<App><IsHdrSupported>0</IsHdrSupported><AppTitle>%s</AppTitle><ID>%d</ID></App>" % app for app in APPS))
         elif url.path == "/launch" and parse_qs(url.query)["appid"][0] == "3":
             log("PC: orden de apagado recibida")
             later(8, False, "PC: apagado")
             self.reply(ok % "<sessionUrl0>rtsp://127.0.0.1:1</sessionUrl0><gamesession>1</gamesession>")
+        elif url.path == "/launch" and parse_qs(url.query)["appid"][0] == "4":
+            log("PC: iperf3 abierto para una medición")
+            state["iperf"] = subprocess.Popen(["/usr/bin/iperf3-darwin", "-s", "-1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.reply(ok % "<sessionUrl0>rtsp://127.0.0.1:1</sessionUrl0><gamesession>1</gamesession>")
         elif url.path == "/launch":
             log("PC: petición para abrir Steam Big Picture (aquí empezaría el video)")
             self.reply('<?xml version="1.0"?><root status_code="503" status_message="Simulador: aquí empezaría el video"/>')
         elif url.path == "/cancel":
+            if state["open"]:
+                log("PC: aplicación cerrada")
+                state["open"] = 0
+            if measuring():
+                log("PC: medición cerrada")
+                state["iperf"].kill()
+                state["iperf"].wait()
             self.reply(ok % "<cancel>1</cancel>")
         else:
             self.reply("", code=404)

@@ -11,7 +11,8 @@ namespace MacIntegration
     bool writeToken(const QString& token);
 
     // Makes the window as big as its screen, and hides the menu bar and the Dock.
-    // Does nothing if that's already the case.
+    // Does nothing if that's already the case. Also hides a pointer that has been at rest
+    // for a while, so it must be called regularly.
     void coverScreen(QWindow* window);
     void activate();
     // Keeps the window above the ordinary ones, but below those in full screen

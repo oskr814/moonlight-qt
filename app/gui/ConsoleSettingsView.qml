@@ -30,6 +30,7 @@ FocusScope {
 
     readonly property var sections: [
         { "title": qsTr("Video"), "rows": videoRows },
+        { "title": qsTr("Red"), "rows": networkRows },
         { "title": qsTr("Audio"), "rows": audioRows },
         { "title": qsTr("Mando"), "rows": controllerRows },
         { "title": qsTr("Encendido"), "rows": powerRows },
@@ -56,6 +57,22 @@ FocusScope {
     }
     function text(title, help, value, set) {
         return { "title": title, "help": help, "label": value !== "" ? value : qsTr("Sin definir"), "text": value, "set": set }
+    }
+
+    // Picks one of the apps in Sunshine. Those that already have another use are left out,
+    // because measuring the network with the one that turns the PC off would be a nasty surprise.
+    function hostApp(title, help, name, set) {
+        function same(a, b) { return a.trim().toLowerCase() === b.trim().toLowerCase() }
+        var used = [ConsoleController.appName, ConsoleController.shutdownAppName, ConsoleController.networkAppName]
+        var apps = ConsoleController.hostApps.filter(function(app) {
+            return same(app, name) || !used.some(function(other) { return same(app, other) })
+        })
+        if (ConsoleController.hostApps.length === 0) {
+            return action(title, qsTr("Enciende el PC para ver sus aplicaciones."), name, ConsoleController.refreshHostApps)
+        }
+        var index = apps.findIndex(function(app) { return same(app, name) })
+        return choice(title, index < 0 ? qsTr("Sunshine no tiene \"%1\". Elige otra.").arg(name) : help, apps, index,
+                      function(i) { set(apps[i]) })
     }
 
     function updateBitrate() {
@@ -118,6 +135,17 @@ FocusScope {
         ]
     }
 
+    readonly property var networkRows: [
+        action(qsTr("Medir mi red"), qsTr("Comprueba si tu red aguanta los %1 Mbps que usas. Tarda unos 10 segundos.").arg(StreamingPreferences.bitrateKbps / 1000),
+               qsTr("Medir"), measure),
+        action(qsTr("Última medición"), qsTr("Mide de nuevo si cambias de router, mueves el Mac o subes el bitrate."),
+               ConsoleController.networkSummary || qsTr("Sin medir"), measure),
+        toggle(qsTr("Avisar si la red no alcanza"), qsTr("Al volver del juego, propone un bitrate menor si se perdieron fotogramas."),
+               ConsoleController.networkHints, function(on) { ConsoleController.networkHints = on }),
+        hostApp(qsTr("Aplicación de medición"), qsTr("La de Sunshine que ejecuta: iperf3.exe -s -1"),
+             ConsoleController.networkAppName, function(value) { ConsoleController.networkAppName = value })
+    ]
+
     readonly property var audioRows: [
         choice(qsTr("Salida"), qsTr("Elige lo que tengas conectado al Mac."), [qsTr("Estéreo"), "5.1", "7.1"],
                StreamingPreferences.audioConfig, function(i) { StreamingPreferences.audioConfig = i }),
@@ -156,9 +184,9 @@ FocusScope {
                                  choice(qsTr("PC de juegos"), pcHelp, hosts.map(function(h) { return h.name }), host,
                                         function(i) { ConsoleController.hostUuid = hosts[i].uuid }),
             action(qsTr("Emparejar otro PC"), qsTr("Necesitas el panel de Sunshine abierto en ese PC."), qsTr("PIN"), pair),
-            text(qsTr("Al jugar, abrir"), qsTr("El nombre debe coincidir con el de Sunshine."),
+            hostApp(qsTr("Al jugar, abrir"), qsTr("Es una de las aplicaciones de Sunshine."),
                  ConsoleController.appName, function(value) { ConsoleController.appName = value }),
-            text(qsTr("Para apagar, usar"), qsTr("El nombre debe coincidir con el de Sunshine."),
+            hostApp(qsTr("Para apagar, usar"), qsTr("La de Sunshine que ejecuta: shutdown /s /t 10"),
                  ConsoleController.shutdownAppName, function(value) { ConsoleController.shutdownAppName = value })
         ]
     }
@@ -227,6 +255,10 @@ FocusScope {
 
     function pair() {
         stackView.push("qrc:/gui/ConsolePairingView.qml", {}, StackView.Immediate)
+    }
+
+    function measure() {
+        stackView.push("qrc:/gui/ConsoleNetworkView.qml", {}, StackView.Immediate)
     }
 
     function openClassic(url) {
@@ -334,6 +366,7 @@ FocusScope {
     StackView.onActivated: {
         toolBar.visible = false
         hosts = ConsoleController.pairedHosts()
+        ConsoleController.refreshHostApps()
         keys.forceActiveFocus()
     }
     // Save now, so that the session can observe the changes

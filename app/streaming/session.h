@@ -120,6 +120,10 @@ public:
         return s_ActiveSession;
     }
 
+    // Frames of the last session, including those lost on the way. Main thread only.
+    static inline uint32_t s_TotalFrames = 0;
+    static inline uint32_t s_LostFrames = 0;
+
     Overlay::OverlayManager& getOverlayManager()
     {
         return m_OverlayManager;

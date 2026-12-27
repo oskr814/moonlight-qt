@@ -85,6 +85,18 @@ void MacIntegration::coverScreen(QWindow* window)
                     << "to" << QRectF::fromCGRect(screen.frame) << "style" << quint64(nsWindow.styleMask);
             [nsWindow setFrame:screen.frame display:YES];
         }
+
+        // Hidden from the start, until the mouse moves
+        static NSPoint pointer = NSEvent.mouseLocation;
+        static NSTimeInterval movedAt = 0;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (!NSEqualPoints(pointer, NSEvent.mouseLocation)) {
+            pointer = NSEvent.mouseLocation;
+            movedAt = now;
+        }
+        if (NSApp.active && now - movedAt > 2) {
+            [NSCursor setHiddenUntilMouseMoves:YES];
+        }
     }
 }
 

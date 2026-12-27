@@ -177,6 +177,7 @@ SOURCES += \
     backend/nvpairingmanager.cpp \
     backend/computermanager.cpp \
     backend/homeassistantclient.cpp \
+    backend/networktest.cpp \
     backend/consolecontroller.cpp \
     backend/boxartmanager.cpp \
     backend/richpresencemanager.cpp \
@@ -223,6 +224,7 @@ HEADERS += \
     backend/nvpairingmanager.h \
     backend/computermanager.h \
     backend/homeassistantclient.h \
+    backend/networktest.h \
     backend/consolecontroller.h \
     backend/macintegration.h \
     backend/boxartmanager.h \

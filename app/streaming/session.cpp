@@ -1757,6 +1757,7 @@ void Session::start()
 
     // We're now active
     s_ActiveSession = this;
+    s_TotalFrames = s_LostFrames = 0;
 
     // Initialize the gamepad code with our preferences
     // NB: m_InputHandler must be initialize before starting the connection.
