@@ -1,3 +1,31 @@
+# Moonlight Consola
+
+Un Mac y un mando convertidos en consola: enciende el PC, entra en Steam Big Picture y lo apaga al terminar, con ayuda de Home Assistant.
+
+> [!IMPORTANT]
+> Es una versión **no oficial** de [Moonlight PC](https://github.com/moonlight-stream/moonlight-qt), sin relación con su equipo. Si algo falla aquí, no les pidas ayuda a ellos: abre un *issue* en este repositorio.
+
+*An unofficial fork of Moonlight PC that turns a Mac into a game console, powered by Home Assistant. The interface and docs are in Spanish.*
+
+![Menú principal](docs/consola/img/menu.jpg)
+
+| Arranque | Apagado |
+|---|---|
+| ![Encendiendo el PC](docs/consola/img/arranque.jpg) | ![Cuenta atrás hasta quitar la corriente](docs/consola/img/apagado.jpg) |
+
+- **Todo con el mando:** una pulsación larga abre la aplicación, enciende el televisor y el PC, y entra a jugar.
+- **Apagado completo:** cierra Windows y, después, Home Assistant quita la corriente si el PC ya no consume.
+- **Medición de la red:** prueba de 720p a 4K y recomienda la resolución y el bitrate.
+- **Interfaz propia** para el menú, los ajustes y el emparejamiento.
+
+**[Guía para montarlo](docs/consola/guia.md)** · **[Cómo está hecho](docs/consola/desarrollo.md)** · **[Scripts de Home Assistant](home-assistant/pc_consola.yaml)**
+
+Solo funciona en macOS y no hay versión compilada para descargar. Se distribuye con la misma licencia que Moonlight, la [GPLv3](LICENSE).
+
+---
+
+*Lo que sigue es el README original de Moonlight PC. Sus descargas y enlaces son los de la versión oficial.*
+
 # Moonlight PC
 
 [Moonlight PC](https://moonlight-stream.org) is an open source PC client for NVIDIA GameStream and [Sunshine](https://github.com/LizardByte/Sunshine).
