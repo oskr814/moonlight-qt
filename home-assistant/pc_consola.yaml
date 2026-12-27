@@ -1,0 +1,125 @@
+# Paquete de Home Assistant para el modo consola.
+#
+# 1. Sustituye en todo el archivo:
+#      switch.CAMBIAR_ENCHUFE   por tu enchufe
+#      sensor.CAMBIAR_CONSUMO   por su sensor de potencia, en vatios
+# 2. Ajusta el umbral de 15 W: por encima de lo que consume el PC apagado
+#    o suspendido, y por debajo de lo que consume encendido en reposo.
+# 3. Copia el archivo a config/packages/ y añade a configuration.yaml:
+#      homeassistant:
+#        packages: !include_dir_named packages
+# 4. Comprueba la configuración y reinicia Home Assistant.
+#
+# Un PC suspendido consume casi lo mismo que uno apagado, así que estos
+# scripts no los distinguen: si lo dejas suspendido, el corte lo apagará.
+#
+# Si no hay lectura del consumo se supone que el PC está encendido (9999 W).
+
+timer:
+  pc_corte:
+    name: "Corte del enchufe del PC"
+    duration: "00:30:00"
+    restore: true
+
+script:
+  pc_encender:
+    alias: "PC: encender"
+    mode: restart
+    fields:
+      reiniciar:
+        description: "Si el enchufe ya estaba encendido y el PC no consume, cortarlo un momento para que arranque."
+        default: false
+        selector:
+          boolean:
+    sequence:
+      - action: script.turn_off
+        target:
+          entity_id: script.pc_cortar
+      - action: timer.cancel
+        target:
+          entity_id: timer.pc_corte
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: switch.CAMBIAR_ENCHUFE
+                state: "off"
+            sequence:
+              - action: switch.turn_on
+                target:
+                  entity_id: switch.CAMBIAR_ENCHUFE
+          - conditions:
+              - "{{ reiniciar | default(false) | bool }}"
+            sequence:
+              # Margen para que un PC suspendido despierte por la red
+              - delay: "00:00:10"
+              # Quizá el PC todavía se está apagando
+              - wait_template: "{{ states('sensor.CAMBIAR_CONSUMO') | float(9999) < 15 }}"
+                timeout: "00:02:00"
+                continue_on_timeout: false
+              - delay: "00:00:20"
+              - condition: template
+                value_template: "{{ states('sensor.CAMBIAR_CONSUMO') | float(9999) < 15 }}"
+              - action: switch.turn_off
+                target:
+                  entity_id: switch.CAMBIAR_ENCHUFE
+              - delay: "00:00:10"
+              - action: switch.turn_on
+                target:
+                  entity_id: switch.CAMBIAR_ENCHUFE
+
+  pc_programar_corte:
+    alias: "PC: programar corte del enchufe"
+    mode: restart
+    fields:
+      minutos:
+        description: "Minutos hasta cortar el enchufe."
+        default: 30
+        selector:
+          number:
+            min: 1
+            max: 240
+    sequence:
+      - action: script.turn_off
+        target:
+          entity_id:
+            - script.pc_encender
+            - script.pc_cortar
+      - action: timer.start
+        target:
+          entity_id: timer.pc_corte
+        data:
+          duration: "{{ (minutos | default(30) | int(30)) * 60 }}"
+
+  pc_cortar:
+    alias: "PC: cortar el enchufe si está apagado"
+    mode: restart
+    sequence:
+      - wait_template: "{{ states('sensor.CAMBIAR_CONSUMO') | float(9999) < 15 }}"
+        timeout: "00:10:00"
+        continue_on_timeout: true
+      - delay: "00:02:00"
+      - if:
+          - condition: template
+            value_template: "{{ states('sensor.CAMBIAR_CONSUMO') | float(9999) < 15 }}"
+        then:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.CAMBIAR_ENCHUFE
+        else:
+          - action: persistent_notification.create
+            data:
+              title: "El enchufe del PC sigue encendido"
+              message: "No se cortó porque el PC sigue consumiendo energía o no hay lectura del consumo."
+
+automation:
+  - id: pc_consola_corte
+    alias: "PC: cortar el enchufe al terminar el temporizador"
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.pc_corte
+    actions:
+      - action: script.turn_on
+        target:
+          entity_id: script.pc_cortar

@@ -1,0 +1,673 @@
+#include "consolecontroller.h"
+#include "macintegration.h"
+
+#include <Limelight.h>
+#include <openssl/rand.h>
+
+#include <QSettings>
+#include <QThreadPool>
+
+// Time for the first poll to tell us whether the host is already up
+#define CHECK_TIMEOUT_MS 6000
+#define APP_LIST_TIMEOUT_MS 20000
+#define OFFLINE_TIMEOUT_MS 180000
+#define RETRY_DELAY_MS 8000
+#define MAX_LAUNCH_ATTEMPTS 5
+
+ConsoleController::ConsoleController(QObject* parent)
+    : QObject(parent)
+{
+    QSettings settings;
+    settings.beginGroup("console");
+    m_HaUrl = settings.value("haurl", "http://homeassistant.local:8123").toString();
+    m_PowerOnScript = settings.value("poweronscript", "script.pc_encender").toString();
+    m_CutoffScript = settings.value("cutoffscript", "script.pc_programar_corte").toString();
+    m_CutoffTimer = settings.value("cutofftimer", "timer.pc_corte").toString();
+    m_HostUuid = settings.value("hostuuid").toString();
+    m_AppName = settings.value("app", "Steam Big Picture").toString();
+    m_ShutdownAppName = settings.value("shutdownapp", "Apagar PC").toString();
+    m_CutoffMinutes = settings.value("cutoffminutes", 30).toInt();
+    m_BootTimeout = settings.value("boottimeout", 180).toInt();
+    m_SettleSeconds = settings.value("settleseconds", 15).toInt();
+    m_AutoStart = settings.value("autostart", true).toBool();
+    // The simulator provides its own token to leave the keychain alone
+    m_Token = qEnvironmentVariable("CONSOLA_HA_TOKEN");
+    if (m_Token.isEmpty()) {
+        m_Token = MacIntegration::readToken();
+    }
+    applyHaSettings();
+
+    m_Ticker.setInterval(1000);
+    connect(&m_Ticker, &QTimer::timeout, this, &ConsoleController::tick);
+}
+
+void ConsoleController::initialize(ComputerManager* manager)
+{
+    if (m_ComputerManager) {
+        return;
+    }
+
+    m_ComputerManager = manager;
+    connect(manager, &ComputerManager::computerStateChanged, this, &ConsoleController::changed);
+    m_Ticker.start();
+    refreshCutoff();
+    emit changed();
+}
+
+void ConsoleController::applyHaSettings()
+{
+    m_HomeAssistant.configure(m_HaUrl, m_Token);
+}
+
+void ConsoleController::saveSettings()
+{
+    // The A button types a space when a text field has the focus
+    for (QString* text : { &m_HaUrl, &m_PowerOnScript, &m_CutoffScript, &m_CutoffTimer, &m_AppName, &m_ShutdownAppName }) {
+        *text = text->trimmed();
+    }
+
+    QSettings settings;
+    settings.beginGroup("console");
+    settings.setValue("haurl", m_HaUrl);
+    settings.setValue("poweronscript", m_PowerOnScript);
+    settings.setValue("cutoffscript", m_CutoffScript);
+    settings.setValue("cutofftimer", m_CutoffTimer);
+    settings.setValue("hostuuid", m_HostUuid);
+    settings.setValue("app", m_AppName);
+    settings.setValue("shutdownapp", m_ShutdownAppName);
+    settings.setValue("cutoffminutes", m_CutoffMinutes);
+    settings.setValue("boottimeout", m_BootTimeout);
+    settings.setValue("settleseconds", m_SettleSeconds);
+    settings.setValue("autostart", m_AutoStart);
+
+    applyHaSettings();
+    emit settingsChanged();
+    emit changed();
+}
+
+bool ConsoleController::setToken(const QString& token)
+{
+    QString trimmed = token.trimmed();
+    if (!MacIntegration::writeToken(trimmed)) {
+        return false;
+    }
+
+    m_Token = trimmed;
+    applyHaSettings();
+    emit settingsChanged();
+    emit changed();
+    return true;
+}
+
+void ConsoleController::testConnection()
+{
+    saveSettings();
+
+    // Check each entity in turn and stop at the first problem
+    m_HomeAssistant.getState(m_PowerOnScript, [this](bool ok, const QString& error, const QJsonObject&) {
+        if (!ok) {
+            emit connectionTested(false, error);
+            return;
+        }
+        m_HomeAssistant.getState(m_CutoffScript, [this](bool ok, const QString& error, const QJsonObject&) {
+            if (!ok) {
+                emit connectionTested(false, error);
+                return;
+            }
+            m_HomeAssistant.getState(m_CutoffTimer, [this](bool ok, const QString& error, const QJsonObject&) {
+                emit connectionTested(ok, ok ? tr("Conexión correcta: se encontraron los dos scripts y el temporizador.") : error);
+            });
+        });
+    });
+}
+
+QString ConsoleController::openHomeButtonSettings()
+{
+    return MacIntegration::openHomeButtonSettings();
+}
+
+QVariantList ConsoleController::pairedHosts() const
+{
+    QVariantList hosts;
+    if (m_ComputerManager) {
+        for (NvComputer* host : m_ComputerManager->getComputers()) {
+            QReadLocker lock(&host->lock);
+            if (!host->serverCert.isNull()) {
+                hosts.append(QVariantMap {{ "name", host->name }, { "uuid", host->uuid }});
+            }
+        }
+    }
+    return hosts;
+}
+
+// Hosts can be deleted from the PC list, so never keep the returned pointer
+NvComputer* ConsoleController::findHost() const
+{
+    if (!m_ComputerManager) {
+        return nullptr;
+    }
+
+    NvComputer* onlyHost = nullptr;
+    int count = 0;
+    for (NvComputer* host : m_ComputerManager->getComputers()) {
+        QReadLocker lock(&host->lock);
+        if (host->serverCert.isNull()) {
+            // Never paired
+            continue;
+        }
+        if (host->uuid == m_HostUuid) {
+            return host;
+        }
+        onlyHost = host;
+        count++;
+    }
+    return count == 1 ? onlyHost : nullptr;
+}
+
+bool ConsoleController::findApp(NvComputer* host, const QString& name, NvApp& app)
+{
+    QReadLocker lock(&host->lock);
+    for (const NvApp& candidate : std::as_const(host->appList)) {
+        if (candidate.name.compare(name, Qt::CaseInsensitive) == 0) {
+            app = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ConsoleController::hostOnline() const
+{
+    NvComputer* host = findHost();
+    if (!host) {
+        return false;
+    }
+    QReadLocker lock(&host->lock);
+    return host->state == NvComputer::CS_ONLINE;
+}
+
+bool ConsoleController::appRunning() const
+{
+    NvComputer* host = findHost();
+    if (!host) {
+        return false;
+    }
+    QReadLocker lock(&host->lock);
+    return host->state == NvComputer::CS_ONLINE && host->currentGameId != 0;
+}
+
+QString ConsoleController::hostName() const
+{
+    NvComputer* host = findHost();
+    if (!host) {
+        return QString();
+    }
+    QReadLocker lock(&host->lock);
+    return host->name;
+}
+
+bool ConsoleController::configured() const
+{
+    return m_HomeAssistant.isConfigured() && findHost() != nullptr;
+}
+
+int ConsoleController::elapsed() const
+{
+    return m_SequenceTimer.isValid() ? int(m_SequenceTimer.elapsed() / 1000) : 0;
+}
+
+int ConsoleController::cutoffSeconds() const
+{
+    return m_CutoffAt.isValid() ? int(qMax<qint64>(0, QDateTime::currentDateTimeUtc().secsTo(m_CutoffAt))) : 0;
+}
+
+void ConsoleController::setPhase(Phase phase)
+{
+    m_Phase = phase;
+    m_PhaseTimer.start();
+    emit changed();
+}
+
+void ConsoleController::fail(const QString& error)
+{
+    qWarning() << "Console sequence failed in phase" << m_Phase << ":" << error;
+    m_FailedPhase = m_Phase;
+    m_Error = error;
+    m_Run++;
+    setPhase(PhaseFailed);
+}
+
+void ConsoleController::play()
+{
+    if (m_Phase != PhaseMenu && m_Phase != PhaseFailed) {
+        return;
+    }
+
+    m_Run++;
+    m_Probing = false;
+    m_WasOffline = false;
+    m_LaunchAttempts = 0;
+    m_Error.clear();
+    m_Notice.clear();
+    m_SequenceTimer.start();
+    setPhase(PhaseChecking);
+
+    NvComputer* host = findHost();
+    if (!host) {
+        fail(tr("No hay un PC emparejado. Empareja uno, o elige cuál usar, desde Configuración."));
+        return;
+    }
+
+    // The host might be asleep rather than off
+    host->wake();
+    probeHost();
+}
+
+void ConsoleController::cancel()
+{
+    switch (m_Phase) {
+    case PhaseChecking:
+    case PhasePoweringOn:
+    case PhaseWaitingHost:
+    case PhaseSettling:
+    case PhaseLaunching:
+    case PhaseFailed:
+        m_Run++;
+        setPhase(PhaseMenu);
+        refreshCutoff();
+        break;
+    default:
+        // Requests to the host can't be taken back once they're on their way
+        break;
+    }
+}
+
+void ConsoleController::retry()
+{
+    if (m_Phase != PhaseFailed) {
+        return;
+    }
+
+    if (m_FailedPhase == PhaseScheduling) {
+        // The PC is already shutting down. Only the cut-off is missing.
+        scheduleCutoff();
+    }
+    else if (m_FailedPhase == PhaseShuttingDown) {
+        setPhase(PhaseMenu);
+        shutDown();
+    }
+    else {
+        play();
+    }
+}
+
+void ConsoleController::tick()
+{
+    qint64 phaseMs = m_PhaseTimer.isValid() ? m_PhaseTimer.elapsed() : 0;
+
+    switch (m_Phase) {
+    case PhaseChecking:
+        if (phaseMs > CHECK_TIMEOUT_MS) {
+            m_WasOffline = true;
+            powerOn();
+        }
+        else {
+            probeHost();
+        }
+        break;
+
+    case PhaseWaitingHost:
+        if (phaseMs > m_BootTimeout * 1000LL) {
+            fail(tr("El PC no respondió en %1 segundos. Comprueba que arranque al recibir corriente y que Sunshine se inicie solo.").arg(m_BootTimeout));
+        }
+        else {
+            probeHost();
+        }
+        break;
+
+    case PhaseSettling:
+        if (phaseMs > m_SettleSeconds * 1000LL) {
+            setPhase(PhaseLaunching);
+            launch();
+        }
+        break;
+
+    case PhaseLaunching:
+        // A failed attempt puts us back here with the timer restarted
+        if (m_LaunchAttempts == 0 || phaseMs > RETRY_DELAY_MS) {
+            launch();
+        }
+        break;
+
+    case PhaseWaitingOffline:
+        // Ignore the state for a moment, since the shutdown takes a few seconds to begin
+        if (phaseMs > 15000 && !hostOnline()) {
+            m_Notice = tr("El PC está apagado.");
+            setPhase(PhaseMenu);
+            refreshCutoff();
+        }
+        else if (phaseMs > OFFLINE_TIMEOUT_MS) {
+            m_Notice = tr("El PC sigue respondiendo. El enchufe no se cortará mientras consuma energía.");
+            setPhase(PhaseMenu);
+            refreshCutoff();
+        }
+        break;
+
+    default:
+        break;
+    }
+
+    emit changed();
+}
+
+// The polled state lags behind reality after a shutdown, so ask the host directly
+void ConsoleController::probeHost()
+{
+    NvComputer* host = findHost();
+    if (!host) {
+        fail(tr("El PC ya no está en la lista de equipos."));
+        return;
+    }
+    if (m_Probing) {
+        return;
+    }
+
+    NvComputer copy;
+    {
+        QReadLocker lock(&host->lock);
+        if (host->state != NvComputer::CS_ONLINE || host->activeAddress.isNull()) {
+            return;
+        }
+        copy = *host;
+    }
+
+    m_Probing = true;
+    int run = m_Run;
+    QThreadPool::globalInstance()->start([this, run, copy]() mutable {
+        bool responding = false;
+        try {
+            NvHTTP http(&copy);
+            responding = !http.getServerInfo(NvHTTP::NVLL_NONE, true).isEmpty();
+        } catch (const GfeHttpResponseException&) {
+        } catch (const QtNetworkReplyException&) {
+        }
+
+        QMetaObject::invokeMethod(this, [this, run, responding]() {
+            if (run != m_Run) {
+                return;
+            }
+            m_Probing = false;
+            if (responding && (m_Phase == PhaseChecking || m_Phase == PhaseWaitingHost)) {
+                hostReady();
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ConsoleController::powerOn()
+{
+    setPhase(PhasePoweringOn);
+
+    int run = m_Run;
+    // "reiniciar" allows the script to cycle a plug that was left on with the PC off
+    m_HomeAssistant.runScript(m_PowerOnScript, {{ "reiniciar", true }},
+                              [this, run](bool ok, const QString& error, const QJsonObject&) {
+        if (run != m_Run) {
+            return;
+        }
+        if (!ok) {
+            fail(error.isEmpty() ? tr("Home Assistant no pudo encender el enchufe.") : error);
+            return;
+        }
+        m_CutoffAt = QDateTime();
+        setPhase(PhaseWaitingHost);
+    });
+}
+
+void ConsoleController::hostReady()
+{
+    // Cancel any pending cut-off, and make sure that the script won't cycle the plug from
+    // now on. Failing here is harmless, since a PC that is drawing power is never cut off.
+    m_HomeAssistant.runScript(m_PowerOnScript, {{ "reiniciar", false }},
+                              [this](bool ok, const QString& error, const QJsonObject&) {
+        if (ok) {
+            m_CutoffAt = QDateTime();
+        }
+        else {
+            qWarning() << "Unable to cancel the cut-off:" << error;
+        }
+        emit changed();
+    });
+
+    // Sunshine is a service, so it answers before Windows has finished logging in
+    setPhase(m_WasOffline ? PhaseSettling : PhaseLaunching);
+    if (!m_WasOffline) {
+        launch();
+    }
+}
+
+void ConsoleController::launch()
+{
+    NvComputer* host = findHost();
+    if (!host) {
+        fail(tr("El PC ya no está en la lista de equipos."));
+        return;
+    }
+
+    bool paired, online;
+    int currentGameId;
+    QString currentGame;
+    {
+        QReadLocker lock(&host->lock);
+        online = host->state == NvComputer::CS_ONLINE;
+        paired = host->pairState == NvComputer::PS_PAIRED;
+        currentGameId = host->currentGameId;
+        for (const NvApp& app : std::as_const(host->appList)) {
+            if (app.id == currentGameId) {
+                currentGame = app.name;
+            }
+        }
+    }
+
+    NvApp app;
+    if (!online || !findApp(host, m_AppName, app)) {
+        if (m_PhaseTimer.elapsed() > APP_LIST_TIMEOUT_MS) {
+            fail(online ? tr("Sunshine no tiene la aplicación \"%1\".").arg(m_AppName) : tr("Se perdió la conexión con el PC."));
+        }
+        return;
+    }
+    if (!paired) {
+        fail(tr("El PC ya no reconoce esta aplicación. Emparéjala de nuevo desde Configuración."));
+        return;
+    }
+    if (currentGameId != 0 && currentGameId != app.id) {
+        m_Run++;
+        setPhase(PhaseMenu);
+        emit otherAppRunning(currentGame.isEmpty() ? tr("otra aplicación") : currentGame);
+        return;
+    }
+
+    m_LaunchAttempts++;
+    setPhase(PhaseStreaming);
+    emit sessionCreated(app.name, new Session(host, app, StreamingPreferences::get()));
+}
+
+void ConsoleController::sessionEnded(bool connected, const QString& error)
+{
+    if (m_Phase != PhaseStreaming) {
+        return;
+    }
+
+    if (connected || error.isEmpty()) {
+        m_Notice = error;
+        setPhase(PhaseMenu);
+    }
+    else if (m_WasOffline && m_LaunchAttempts < MAX_LAUNCH_ATTEMPTS) {
+        // The host is probably still booting
+        qInfo() << "Launch attempt" << m_LaunchAttempts << "failed:" << error;
+        setPhase(PhaseLaunching);
+    }
+    else {
+        fail(error);
+    }
+}
+
+void ConsoleController::quitRunningAppAndPlay()
+{
+    NvComputer* host = findHost();
+    if (!host || m_Phase != PhaseMenu) {
+        return;
+    }
+
+    m_SequenceTimer.start();
+    m_LaunchAttempts = 0;
+    m_WasOffline = false;
+    m_Error.clear();
+    setPhase(PhaseClosingApp);
+    int run = ++m_Run;
+
+    NvComputer copy;
+    {
+        QReadLocker lock(&host->lock);
+        copy = *host;
+    }
+    QThreadPool::globalInstance()->start([this, run, copy]() mutable {
+        QString error;
+        try {
+            NvHTTP(&copy).quitApp();
+        } catch (const GfeHttpResponseException& e) {
+            error = e.toQString();
+        } catch (const QtNetworkReplyException& e) {
+            error = e.toQString();
+        }
+
+        QMetaObject::invokeMethod(this, [this, run, error]() {
+            if (run != m_Run) {
+                return;
+            }
+            if (!error.isEmpty()) {
+                fail(tr("No se pudo cerrar la aplicación abierta: %1").arg(error));
+                return;
+            }
+            if (NvComputer* host = findHost()) {
+                // Don't wait for the next poll to notice
+                QWriteLocker lock(&host->lock);
+                host->currentGameId = 0;
+            }
+            hostReady();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ConsoleController::shutDown()
+{
+    if (m_Phase != PhaseMenu) {
+        return;
+    }
+
+    m_Run++;
+    m_Error.clear();
+    m_Notice.clear();
+    m_SequenceTimer.start();
+    setPhase(PhaseShuttingDown);
+
+    NvComputer* host = findHost();
+    if (!host || !hostOnline()) {
+        fail(tr("El PC no responde, así que no se le puede pedir que se apague."));
+        return;
+    }
+
+    NvApp app;
+    if (!findApp(host, m_ShutdownAppName, app)) {
+        fail(tr("Sunshine no tiene la aplicación \"%1\". Créala en su panel web para poder apagar el PC.").arg(m_ShutdownAppName));
+        return;
+    }
+
+    NvComputer copy;
+    {
+        QReadLocker lock(&host->lock);
+        copy = *host;
+    }
+
+    int run = m_Run;
+    int appId = app.id;
+    QThreadPool::globalInstance()->start([this, run, copy, appId]() mutable {
+        QString error;
+        try {
+            NvHTTP http(&copy);
+
+            // Sunshine refuses to launch an app while another one is running
+            if (NvHTTP::getCurrentGame(http.getServerInfo(NvHTTP::NVLL_ERROR)) != 0) {
+                http.quitApp();
+            }
+
+            // Launching the app runs its command. We never connect to the stream that it offers.
+            STREAM_CONFIGURATION config;
+            LiInitializeStreamConfiguration(&config);
+            config.width = 1280;
+            config.height = 720;
+            config.fps = 30;
+            config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
+            config.supportedVideoFormats = VIDEO_FORMAT_H264;
+            RAND_bytes(reinterpret_cast<unsigned char*>(config.remoteInputAesKey), sizeof(config.remoteInputAesKey));
+            RAND_bytes(reinterpret_cast<unsigned char*>(config.remoteInputAesIv), 4);
+
+            QString sessionUrl;
+            http.startApp("launch", copy.isNvidiaServerSoftware, appId, &config,
+                          false, false, 0, false, sessionUrl);
+        } catch (const GfeHttpResponseException& e) {
+            error = e.toQString();
+        } catch (const QtNetworkReplyException& e) {
+            error = e.toQString();
+        }
+
+        QMetaObject::invokeMethod(this, [this, run, error]() {
+            if (run != m_Run) {
+                return;
+            }
+            if (!error.isEmpty()) {
+                // Without a confirmed shutdown, the plug must stay on
+                fail(tr("No se pudo apagar el PC: %1").arg(error));
+                return;
+            }
+            scheduleCutoff();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ConsoleController::scheduleCutoff()
+{
+    m_Error.clear();
+    setPhase(PhaseScheduling);
+
+    int run = ++m_Run;
+    m_HomeAssistant.runScript(m_CutoffScript, {{ "minutos", m_CutoffMinutes }},
+                              [this, run](bool ok, const QString& error, const QJsonObject&) {
+        if (run != m_Run) {
+            return;
+        }
+        if (!ok) {
+            fail(tr("El PC se está apagando, pero no se programó el corte del enchufe. %1").arg(error));
+            return;
+        }
+        m_CutoffAt = QDateTime::currentDateTimeUtc().addSecs(m_CutoffMinutes * 60);
+        setPhase(PhaseWaitingOffline);
+    });
+}
+
+void ConsoleController::refreshCutoff()
+{
+    if (!m_HomeAssistant.isConfigured()) {
+        return;
+    }
+
+    m_HomeAssistant.getState(m_CutoffTimer, [this](bool ok, const QString&, const QJsonObject& body) {
+        if (!ok) {
+            return;
+        }
+        m_CutoffAt = body["state"].toString() == "active" ?
+                    QDateTime::fromString(body["attributes"].toObject()["finishes_at"].toString(), Qt::ISODate).toUTC() :
+                    QDateTime();
+        emit changed();
+    });
+}

@@ -274,6 +274,24 @@ bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, 
     // native on macOS using the SDL API alone. We'll talk to CoreGraphics to
     // find the correct resolution and match it in our SDL list.
     CFArrayRef modeList = CGDisplayCopyAllDisplayModes(displayIds[displayIndex], nullptr);
+    if (modeList == nullptr) {
+        // Virtual displays may not have a mode list, so use the current mode instead
+        CGDisplayModeRef currentMode = CGDisplayCopyDisplayMode(displayIds[displayIndex]);
+        if (currentMode == nullptr) {
+            return false;
+        }
+
+        mode->w = static_cast<int>(CGDisplayModeGetPixelWidth(currentMode));
+        mode->h = static_cast<int>(CGDisplayModeGetPixelHeight(currentMode));
+        mode->refresh_rate = static_cast<int>(CGDisplayModeGetRefreshRate(currentMode) + 0.5);
+        CGDisplayModeRelease(currentMode);
+
+        safeArea->x = 0;
+        safeArea->y = 0;
+        safeArea->w = mode->w;
+        safeArea->h = mode->h;
+        return true;
+    }
     CFIndex count = CFArrayGetCount(modeList);
     for (CFIndex i = 0; i < count; i++) {
         auto cgMode = (CGDisplayModeRef)(CFArrayGetValueAtIndex(modeList, i));

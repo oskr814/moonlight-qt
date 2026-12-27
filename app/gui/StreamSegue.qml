@@ -14,6 +14,9 @@ Item {
     property bool isResume : false
     property bool quitAfter : false
 
+    // If set, receives the error text (empty if none) instead of showing the error dialog
+    property var errorHandler : null
+
     function stageStarting(stage)
     {
         // Update the spinner text
@@ -63,6 +66,11 @@ Item {
     {
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
+        }
+
+        if (errorHandler) {
+            errorHandler(streamSegueErrorDialog.text)
+            streamSegueErrorDialog.text = ""
         }
 
         // Re-enable GUI gamepad usage now

@@ -369,8 +369,8 @@ ApplicationWindow {
                 }
 
                 Component.onCompleted: {
-                    AutoUpdateChecker.onUpdateAvailable.connect(updateAvailable)
-                    AutoUpdateChecker.start()
+                    // Updates are for the official Moonlight, which would replace this fork,
+                    // so we never check for them.
                 }
 
                 Keys.onDownPressed: {
