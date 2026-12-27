@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QVariantList>
 
@@ -34,6 +35,8 @@ public:
     Q_ENUM(Phase)
 
     Q_PROPERTY(Phase phase READ phase NOTIFY changed)
+    // False while the token is being read from the keychain
+    Q_PROPERTY(bool ready MEMBER m_Ready NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
     Q_PROPERTY(int elapsed READ elapsed NOTIFY changed)
@@ -80,6 +83,7 @@ public:
     Q_INVOKABLE QVariantList pairedHosts() const;
     Q_INVOKABLE QString openHomeButtonSettings();
     Q_INVOKABLE void refreshCutoff();
+    Q_INVOKABLE void coverScreen(QQuickWindow* window);
 
     Phase phase() const { return m_Phase; }
     QString error() const { return m_Error; }
@@ -111,6 +115,7 @@ private:
     void launch();
     void scheduleCutoff();
     void applyHaSettings();
+    void tokenRead(const QString& token);
     void turnOnTv();
     void sendTvWakePacket();
 
@@ -131,6 +136,7 @@ private:
 
     // Incremented to discard the results of requests from an abandoned sequence
     int m_Run = 0;
+    bool m_Ready = false;
     bool m_Probing = false;
     bool m_WasOffline = false;
     int m_LaunchAttempts = 0;

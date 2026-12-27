@@ -186,6 +186,12 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 // by the control in focus.
                 key = Qt::Key_Hangup;
                 break;
+            case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+                key = Qt::Key_PageUp;
+                break;
+            case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+                key = Qt::Key_PageDown;
+                break;
             default:
                 break;
             }

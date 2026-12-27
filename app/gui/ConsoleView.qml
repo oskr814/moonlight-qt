@@ -1,6 +1,5 @@
-import QtQuick 2.9
-import QtQuick.Controls 2.2
-import QtQuick.Window 2.2
+import QtQuick
+import QtQuick.Controls
 
 import ComputerManager 1.0
 import ConsoleController 1.0
@@ -10,73 +9,186 @@ FocusScope {
     objectName: qsTr("Consola")
     focus: true
 
+    // Shows the scene in the background of the window
+    readonly property bool usesConsoleScene: true
+
     property bool startedOnce: false
+    property bool starting: false
     // Set while a session is on screen so we can report how it ended
     property bool sessionConnected: false
     property string sessionError: ""
 
+    // Question on screen, if any: "shutdown", "other" or "quit"
+    property string question: ""
+    property string otherAppName: ""
+    property int current: 0
+
     readonly property int phase: ConsoleController.phase
     readonly property bool inMenu: phase === ConsoleController.PhaseMenu
-    readonly property bool failed: phase === ConsoleController.PhaseFailed
     readonly property bool shuttingDown: phase === ConsoleController.PhaseShuttingDown ||
                                          phase === ConsoleController.PhaseScheduling ||
                                          phase === ConsoleController.PhaseWaitingOffline
-    readonly property bool busy: !inMenu && !failed
+    // Requests to the PC can't be taken back once they're on their way
+    readonly property bool cancellable: page === "boot" && !inMenu && phase !== ConsoleController.PhaseClosingApp &&
+                                        phase !== ConsoleController.PhaseStreaming
 
-    function focusDefault() {
-        if (!StackView.view || StackView.status !== StackView.Active) {
-            return
+    // Depends on nothing that changes every second, so the menu isn't rebuilt under the user
+    readonly property string page: {
+        if (phase === ConsoleController.PhaseFailed) {
+            return "error"
         }
-        if (inMenu) {
-            playButton.forceActiveFocus(Qt.TabFocus)
+        if (shuttingDown) {
+            return "stopping"
         }
-        else if (failed) {
-            retryButton.forceActiveFocus(Qt.TabFocus)
+        if (!inMenu) {
+            return "boot"
         }
-        else {
-            cancelButton.forceActiveFocus(Qt.TabFocus)
+        if (!startedOnce) {
+            // Waiting for the keychain
+            return ConsoleController.autoStart ? "boot" : "loading"
         }
+        if (question !== "") {
+            return question
+        }
+        if (!ConsoleController.configured) {
+            return "setup"
+        }
+        return !ConsoleController.hostOnline ? "off" : ConsoleController.appRunning ? "paused" : "menu"
     }
 
-    // A closing dialog returns the focus to the button that opened
-    // it, which may have been hidden in the meantime
-    function restoreFocus() {
-        var item = Window.activeFocusItem
-        if (!item || !item.visible || !item.enabled) {
-            focusDefault()
+    readonly property var entries: {
+        var settings = { "text": qsTr("Configuración"), "run": function() { stackView.push("qrc:/gui/ConsoleSettingsView.qml", {}, StackView.Immediate) } }
+        var quit = { "text": qsTr("Salir"), "run": function() { Qt.quit() } }
+        var shutDown = { "text": qsTr("Apagar PC"), "off": true, "run": function() { ask("shutdown") } }
+        var cancel = { "text": qsTr("Cancelar"), "run": goBack }
+
+        switch (page) {
+        case "menu":
+            return [{ "text": qsTr("Jugar"), "run": ConsoleController.play }, shutDown, settings, quit]
+        case "paused":
+            return [{ "text": qsTr("Continuar"), "run": ConsoleController.play }, shutDown, settings, quit]
+        case "off":
+            return [{ "text": qsTr("Jugar"), "run": ConsoleController.play }, settings, quit]
+        case "setup":
+            return [settings, quit]
+        case "error":
+            return [{ "text": qsTr("Reintentar"), "run": ConsoleController.retry },
+                    { "text": qsTr("Volver al menú"), "run": goBack }, settings]
+        case "shutdown":
+            return [cancel, { "text": qsTr("Apagar PC"), "off": true, "run": function() {
+                question = ""
+                ConsoleController.shutDown()
+            }}]
+        case "other":
+            return [cancel, { "text": qsTr("Cerrar y continuar"), "run": function() {
+                question = ""
+                ConsoleController.quitRunningAppAndPlay()
+            }}]
+        case "quit":
+            return [cancel, quit]
         }
+        return []
     }
 
-    function stepText() {
-        switch (phase) {
-        case ConsoleController.PhaseChecking: return qsTr("Comprobando el PC…")
-        case ConsoleController.PhasePoweringOn: return qsTr("Encendiendo el enchufe…")
-        case ConsoleController.PhaseWaitingHost: return qsTr("Esperando a que el PC arranque…")
-        case ConsoleController.PhaseClosingApp: return qsTr("Cerrando la aplicación abierta…")
-        case ConsoleController.PhaseSettling: return qsTr("Esperando a que Windows inicie sesión…")
-        case ConsoleController.PhaseLaunching:
-        case ConsoleController.PhaseStreaming: return qsTr("Abriendo %1…").arg(ConsoleController.appName)
-        case ConsoleController.PhaseShuttingDown: return qsTr("Apagando el PC…")
-        case ConsoleController.PhaseScheduling: return qsTr("Programando el corte del enchufe…")
-        case ConsoleController.PhaseWaitingOffline: return qsTr("Esperando a que el PC se apague…")
+    readonly property bool turningOff: entries[current] !== undefined && entries[current].off === true
+
+    readonly property string title: {
+        switch (page) {
+        case "menu": return qsTr("Listo para jugar")
+        case "paused": return qsTr("Sigue jugando")
+        case "off": return qsTr("PC apagado")
+        case "setup": return qsTr("Conecta tu PC")
+        case "error": return qsTr("Algo no salió bien")
+        case "shutdown": return qsTr("¿Apagar el PC?")
+        case "other": return qsTr("Hay otra cosa abierta")
+        case "quit": return qsTr("¿Salir de la app?")
         }
         return ""
     }
 
-    // Position within the power on sequence
-    function stepIndex() {
-        switch (phase) {
-        case ConsoleController.PhaseChecking:
-        case ConsoleController.PhasePoweringOn: return 0
-        case ConsoleController.PhaseWaitingHost:
-        case ConsoleController.PhaseSettling: return 1
+    readonly property string explanation: {
+        var minutes = ConsoleController.cutoffMinutes
+        switch (page) {
+        case "error": return ConsoleController.error
+        case "setup": return qsTr("Abre Configuración para conectar Home Assistant y emparejar tu PC.")
+        case "shutdown": return qsTr("Se cerrarán todos los programas y perderás lo que no hayas guardado. El enchufe se cortará %1 minutos después.").arg(minutes)
+        case "other": return qsTr("%1 está abierto en el PC. Si lo cierras, perderás lo que no hayas guardado.").arg(otherAppName)
+        case "quit": return qsTr("El PC se queda como está.")
         }
-        return 2
+        if (ConsoleController.notice !== "" && current === 0) {
+            return ConsoleController.notice
+        }
+        if (page === "off") {
+            return ConsoleController.cutoffSeconds > 0 ?
+                        qsTr("Al terminar la cuenta se corta el enchufe. Si juegas antes, se cancela.") :
+                        qsTr("Al jugar se enciende el enchufe y arranca el PC.")
+        }
+        switch (current) {
+        case 0: return page === "paused" ? qsTr("Vuelve a %1, que sigue abierto en el PC.").arg(ConsoleController.appName) :
+                                           qsTr("Entra directo a %1.").arg(ConsoleController.appName)
+        case 1: return qsTr("Cierra Windows y corta el enchufe %1 minutos después.").arg(minutes)
+        case 2: return qsTr("Video, audio, mando, enchufe y Home Assistant.")
+        }
+        return qsTr("Vuelve a macOS. El PC sigue encendido.")
     }
+
+    readonly property string stepText: {
+        switch (phase) {
+        case ConsoleController.PhaseChecking: return qsTr("Buscando el PC")
+        case ConsoleController.PhasePoweringOn: return qsTr("Encendiendo el PC")
+        case ConsoleController.PhaseWaitingHost: return qsTr("Iniciando Windows")
+        case ConsoleController.PhaseClosingApp: return qsTr("Cerrando la aplicación abierta")
+        case ConsoleController.PhaseSettling: return qsTr("Iniciando sesión")
+        case ConsoleController.PhaseLaunching:
+        case ConsoleController.PhaseStreaming: return qsTr("Abriendo %1").arg(ConsoleController.appName)
+        case ConsoleController.PhaseShuttingDown: return qsTr("Cerrando Windows")
+        case ConsoleController.PhaseScheduling: return qsTr("Programando el corte del enchufe")
+        case ConsoleController.PhaseWaitingOffline: return qsTr("Esperando a que el PC se apague")
+        }
+        return ""
+    }
+
+    readonly property int bootStep: {
+        switch (phase) {
+        case ConsoleController.PhaseWaitingHost: return 1
+        case ConsoleController.PhaseSettling: return 2
+        case ConsoleController.PhaseLaunching:
+        case ConsoleController.PhaseStreaming: return 3
+        }
+        return 0
+    }
+
+    // Booting takes most of the time and says nothing about
+    // its progress, so keep the ring moving, ever more slowly
+    readonly property real bootProgress: bootStep === 1 ?
+                                             0.3 + 0.42 * (1 - Math.exp(-ConsoleController.elapsed / 45)) :
+                                             [0.15, 0, 0.82, 1][bootStep]
 
     function clock(seconds) {
         var s = seconds % 60
         return Math.floor(seconds / 60) + ":" + (s < 10 ? "0" : "") + s
+    }
+
+    function ask(what) {
+        question = what
+    }
+
+    function goBack() {
+        if (question !== "") {
+            question = ""
+        }
+        else if (page === "error" || cancellable) {
+            ConsoleController.cancel()
+        }
+        else if (inMenu && startedOnce) {
+            ask("quit")
+        }
+    }
+
+    function run() {
+        if (entries[current]) {
+            entries[current].run()
+        }
     }
 
     function onSessionCreated(appName, session) {
@@ -87,17 +199,17 @@ FocusScope {
         stackView.push("qrc:/gui/StreamSegue.qml", {
             "appName": appName,
             "session": session,
+            "usesConsoleScene": true,
             "errorHandler": function(text) { consoleView.sessionError = text }
         }, StackView.Immediate)
     }
 
     function onOtherAppRunning(appName) {
-        otherAppDialog.appName = appName
-        otherAppDialog.open()
+        otherAppName = appName
+        ask("other")
     }
 
-    // Wait for the buttons to be shown or hidden for the new phase
-    onPhaseChanged: Qt.callLater(focusDefault)
+    onPageChanged: current = 0
 
     Component.onCompleted: {
         ConsoleController.sessionCreated.connect(onSessionCreated)
@@ -111,194 +223,245 @@ FocusScope {
         if (phase === ConsoleController.PhaseStreaming) {
             ConsoleController.sessionEnded(sessionConnected, sessionError)
         }
-        else if (!startedOnce && ConsoleController.autoStart && ConsoleController.configured) {
-            // Only on a cold start. Coming back from a stream leads to the menu.
+        start()
+        forceActiveFocus()
+    }
+
+    // Only on a cold start. Coming back from a stream leads to the menu.
+    function start() {
+        // Playing emits the signal that leads here
+        if (startedOnce || starting || !ConsoleController.ready) {
+            return
+        }
+        starting = true
+        if (ConsoleController.autoStart && ConsoleController.configured) {
             ConsoleController.play()
         }
         startedOnce = true
-        focusDefault()
+    }
+
+    Connections {
+        target: ConsoleController
+        function onChanged() { consoleView.start() }
     }
 
     StackView.onDeactivating: {
-        toolBar.visible = true
+        // The stream takes over the whole window as well
+        toolBar.visible = false
     }
 
-    // B cancels whatever is in progress. In the menu it falls
-    // through to the window, which offers to quit.
-    Keys.onEscapePressed: function(event) {
-        if (inMenu) {
-            event.accepted = false
-        }
-        else {
-            ConsoleController.cancel()
+    Keys.onUpPressed: current = Math.max(0, current - 1)
+    Keys.onDownPressed: current = Math.min(entries.length - 1, current + 1)
+    Keys.onReturnPressed: run()
+    Keys.onEnterPressed: run()
+    Keys.onSpacePressed: run()
+    Keys.onEscapePressed: goBack()
+    Keys.onBackPressed: goBack()
+    // The settings are only a shortcut away in the menus
+    Keys.onMenuPressed: function(event) { event.accepted = !inMenu || question !== "" }
+    Keys.onHangupPressed: function(event) { event.accepted = !inMenu || question !== "" }
+
+    Binding { target: consoleScene; property: "step"; value: consoleView.bootStep }
+    Binding { target: consoleScene; property: "progress"; value: consoleView.bootProgress }
+    Binding { target: consoleScene; property: "dimmed"; value: consoleView.turningOff }
+    Binding {
+        target: consoleScene; property: "cutoff"
+        value: ConsoleController.cutoffSeconds / (60 * Math.max(1, ConsoleController.cutoffMinutes))
+    }
+    Binding { target: consoleScene; property: "status"; value: consoleView.stepText }
+    Binding {
+        target: consoleScene; property: "mode"
+        value: {
+            var top = stackView.currentItem
+            if (top && top.sceneMode) {
+                return top.sceneMode
+            }
+            switch (consoleView.page) {
+            case "boot":
+            case "stopping":
+            case "error":
+            case "off": return consoleView.page
+            case "loading":
+            case "setup": return "off"
+            case "shutdown":
+            case "other":
+            case "quit": return "confirm"
+            }
+            return "menu"
         }
     }
 
-    // Don't leave for the settings in the middle of a sequence
-    Keys.onMenuPressed: function(event) { event.accepted = busy }
-    Keys.onHangupPressed: function(event) { event.accepted = busy }
-
-    Column {
+    Item {
+        id: stage
+        readonly property bool menu: consoleView.entries.length > 0
+        width: 1280
+        height: 720
         anchors.centerIn: parent
-        spacing: 28
-        width: Math.min(parent.width - 80, 900)
+        scale: consoleScene.unit
 
-        Label {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: ConsoleController.hostName || qsTr("Sin PC configurado")
-            textFormat: Text.PlainText
-            font.pointSize: 40
-            font.bold: true
-        }
-
-        // Progress
-        BusyIndicator {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 90
-            height: 90
-            visible: consoleView.busy
-            running: visible
-        }
-
-        Label {
-            anchors.horizontalCenter: parent.horizontalCenter
-            visible: consoleView.busy
-            text: consoleView.stepText()
-            textFormat: Text.PlainText
-            font.pointSize: 26
-        }
-
+        // Status bar
         Row {
-            anchors.horizontalCenter: parent.horizontalCenter
-            visible: consoleView.busy && !consoleView.shuttingDown
-            spacing: 30
+            x: 72
+            y: 44
+            spacing: 12
+            visible: stage.menu
 
-            Repeater {
-                model: [qsTr("Enchufe"), qsTr("Sunshine"), ConsoleController.appName]
+            Rectangle {
+                width: 10
+                height: 10
+                radius: 5
+                anchors.verticalCenter: parent.verticalCenter
+                color: consoleView.page === "error" ? "#ff6b54" : ConsoleController.hostOnline ? "#9bf06a" : "#7f8d78"
+            }
 
-                Label {
-                    readonly property int current: consoleView.stepIndex()
-                    text: (index < current ? "✓ " : (index === current ? "● " : "○ ")) + modelData
-                    textFormat: Text.PlainText
-                    font.pointSize: 18
-                    opacity: index <= current ? 1 : 0.5
+            Text {
+                text: ConsoleController.hostName || qsTr("Sin PC configurado")
+                textFormat: Text.PlainText
+                color: "#c3cfbc"
+                font { family: consoleScene.mediumFont; pixelSize: 17 }
+            }
+
+            Text {
+                visible: ConsoleController.hostName !== ""
+                text: consoleView.page === "off" ? qsTr("Apagado") :
+                      !ConsoleController.hostOnline ? qsTr("Sin respuesta") :
+                      ConsoleController.appRunning ? qsTr("Con una aplicación abierta") : qsTr("Encendido")
+                color: "#98a590"
+                font { family: consoleScene.mediumFont; pixelSize: 17 }
+            }
+        }
+
+        Text {
+            id: timeLabel
+            anchors.right: parent.right
+            anchors.rightMargin: 72
+            y: 44
+            visible: stage.menu
+            color: "#c3cfbc"
+            font { family: consoleScene.mediumFont; pixelSize: 17 }
+
+            Timer {
+                interval: 1000
+                running: timeLabel.visible
+                repeat: true
+                triggeredOnStart: true
+                onTriggered: timeLabel.text = Qt.formatTime(new Date(), "hh:mm")
+            }
+        }
+
+        // Menu
+        Column {
+            id: menu
+            x: 72
+            width: 540
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: 10
+            visible: stage.menu
+            spacing: 14
+
+            Text {
+                width: parent.width
+                text: consoleView.title
+                wrapMode: Text.Wrap
+                color: "#f2f7ee"
+                lineHeight: 0.92
+                font { family: consoleScene.boldFont; pixelSize: 44; letterSpacing: -1 }
+            }
+
+            Text {
+                width: 430
+                // Two lines, so that the menu stays put when the text changes
+                height: Math.max(implicitHeight, 56)
+                text: consoleView.explanation
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: "#b4c1ac"
+                lineHeight: 1.12
+                font { family: consoleScene.mediumFont; pixelSize: 18 }
+            }
+
+            Column {
+                x: -22
+                spacing: 6
+
+                Repeater {
+                    model: consoleView.entries
+
+                    ConsoleButton {
+                        text: modelData.text
+                        current: index === consoleView.current
+                        onHovered: consoleView.current = index
+                        onClicked: {
+                            consoleView.current = index
+                            consoleView.run()
+                        }
+                    }
                 }
             }
         }
 
-        Label {
-            anchors.horizontalCenter: parent.horizontalCenter
-            visible: consoleView.busy
-            text: consoleView.clock(ConsoleController.elapsed)
-            font.pointSize: 18
-            opacity: 0.7
+        // Entrance, played whenever the screen changes
+        ParallelAnimation {
+            id: entrance
+            NumberAnimation { target: menu; property: "x"; from: 54; to: 72; duration: 450; easing.type: Easing.OutCubic }
+            NumberAnimation { target: menu; property: "opacity"; from: 0; to: 1; duration: 350 }
+        }
+        Connections {
+            target: consoleView
+            function onPageChanged() { entrance.restart() }
         }
 
-        // Status
-        Label {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            visible: text !== "" && !consoleView.busy
-            text: consoleView.failed ? ConsoleController.error :
-                  !ConsoleController.configured ? qsTr("Abre Configuración para conectar Home Assistant y emparejar tu PC.") :
-                  ConsoleController.notice
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            font.pointSize: 20
-            color: consoleView.failed ? "#ff8a80" : "white"
-        }
-
-        Label {
-            anchors.horizontalCenter: parent.horizontalCenter
-            visible: ConsoleController.cutoffSeconds > 0 && (consoleView.inMenu || consoleView.shuttingDown)
-            text: qsTr("El enchufe se cortará en %1").arg(consoleView.clock(ConsoleController.cutoffSeconds))
-            font.pointSize: 18
-            opacity: 0.8
-        }
-
-        // Actions
+        // Countdown, in the middle of the moon
         Column {
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 14
+            x: 930 - width / 2
+            y: 360 - height / 2
+            opacity: consoleView.page === "off" && ConsoleController.cutoffSeconds > 0 ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 600 } }
 
-            ConsoleButton {
-                id: playButton
-                visible: consoleView.inMenu
-                text: ConsoleController.appRunning ? qsTr("Continuar") : qsTr("Jugar")
-                KeyNavigation.down: shutDownButton
-                onClicked: ConsoleController.play()
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: consoleView.clock(ConsoleController.cutoffSeconds)
+                color: "#f2f7ee"
+                font { family: consoleScene.boldFont; pixelSize: 80; features: { "tnum": 1 } }
             }
 
-            ConsoleButton {
-                id: shutDownButton
-                visible: consoleView.inMenu
-                enabled: ConsoleController.hostOnline
-                text: qsTr("Apagar PC")
-                KeyNavigation.up: playButton
-                KeyNavigation.down: settingsMenuButton
-                onClicked: shutDownDialog.open()
-            }
-
-            ConsoleButton {
-                id: retryButton
-                visible: consoleView.failed
-                text: qsTr("Reintentar")
-                KeyNavigation.down: backButton
-                onClicked: ConsoleController.retry()
-            }
-
-            ConsoleButton {
-                id: backButton
-                visible: consoleView.failed
-                text: qsTr("Volver al menú")
-                KeyNavigation.up: retryButton
-                KeyNavigation.down: settingsMenuButton
-                onClicked: ConsoleController.cancel()
-            }
-
-            ConsoleButton {
-                id: settingsMenuButton
-                visible: !consoleView.busy
-                text: qsTr("Configuración")
-                KeyNavigation.up: consoleView.failed ? backButton : shutDownButton
-                KeyNavigation.down: exitButton
-                onClicked: stackView.push("qrc:/gui/SettingsView.qml")
-            }
-
-            ConsoleButton {
-                id: exitButton
-                visible: !consoleView.busy
-                text: qsTr("Salir")
-                KeyNavigation.up: settingsMenuButton
-                onClicked: Qt.quit()
-            }
-
-            ConsoleButton {
-                id: cancelButton
-                visible: consoleView.busy
-                // Requests to the PC can't be taken back once they're on their way
-                enabled: !consoleView.shuttingDown &&
-                         consoleView.phase !== ConsoleController.PhaseClosingApp
-                text: qsTr("Cancelar")
-                onClicked: ConsoleController.cancel()
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("para cortar el enchufe")
+                color: "#c3cfbc"
+                font { family: consoleScene.mediumFont; pixelSize: 17 }
             }
         }
-    }
 
-    NavigableMessageDialog {
-        id: shutDownDialog
-        standardButtons: Dialog.Yes | Dialog.No
-        text: qsTr("¿Apagar el PC? Se cerrarán todos los programas y perderás lo que no hayas guardado.")
-        onAccepted: ConsoleController.shutDown()
-        onClosed: Qt.callLater(consoleView.restoreFocus)
-    }
+        // Hints
+        Row {
+            x: 72
+            y: 654
+            spacing: 30
+            visible: stage.menu
 
-    NavigableMessageDialog {
-        id: otherAppDialog
-        property string appName: ""
-        standardButtons: Dialog.Yes | Dialog.No
-        text: qsTr("%1 está abierto en el PC. ¿Cerrarlo y continuar? Perderás lo que no hayas guardado.").arg(appName)
-        onAccepted: ConsoleController.quitRunningAppAndPlay()
-        onClosed: Qt.callLater(consoleView.restoreFocus)
+            ConsoleHint {
+                button: "A"
+                text: qsTr("Elegir")
+                onClicked: consoleView.run()
+            }
+
+            ConsoleHint {
+                button: "B"
+                text: consoleView.question !== "" ? qsTr("Cancelar") :
+                      consoleView.page === "error" ? qsTr("Volver") : qsTr("Salir")
+                onClicked: consoleView.goBack()
+            }
+        }
+
+        ConsoleHint {
+            anchors.right: parent.right
+            anchors.rightMargin: 56
+            y: 638
+            visible: consoleView.cancellable && consoleScene.act === 3
+            button: "B"
+            text: qsTr("Cancelar")
+            onClicked: consoleView.goBack()
+        }
     }
 }

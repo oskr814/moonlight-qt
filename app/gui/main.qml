@@ -9,6 +9,7 @@ import AutoUpdateChecker 1.0
 import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
+import ConsoleController 1.0
 
 ApplicationWindow {
     property bool pollingActive: false
@@ -21,6 +22,20 @@ ApplicationWindow {
     id: window
     width: 1280
     height: 600
+
+    readonly property bool isConsole: String(initialView).endsWith("/ConsoleView.qml")
+    // Covers the screen without a space of its own, which would cost the stream its focus
+    property bool coversScreen: false
+
+    // The TV may change its resolution as it turns on, and the stream
+    // brings the menu bar back when it ends, so keep an eye on both
+    Timer {
+        interval: 500
+        repeat: true
+        triggeredOnStart: true
+        running: window.coversScreen && window.visible
+        onTriggered: ConsoleController.coverScreen(window)
+    }
 
     // This function runs prior to creation of the initial StackView item
     function doEarlyInit() {
@@ -39,6 +54,15 @@ ApplicationWindow {
         if (SystemProperties.hasDesktopEnvironment) {
             if (StreamingPreferences.uiDisplayMode == StreamingPreferences.UI_MAXIMIZED) {
                 window.showMaximized()
+            }
+            else if (StreamingPreferences.uiDisplayMode == StreamingPreferences.UI_FULLSCREEN && isConsole && SystemProperties.isDarwin) {
+                window.flags |= Qt.FramelessWindowHint
+                window.x = Screen.virtualX
+                window.y = Screen.virtualY
+                window.width = Screen.width
+                window.height = Screen.height
+                window.show()
+                window.coversScreen = true
             }
             else if (StreamingPreferences.uiDisplayMode == StreamingPreferences.UI_FULLSCREEN) {
                 window.showFullScreen()
@@ -103,6 +127,17 @@ ApplicationWindow {
         }
         else {
             stackView.pop()
+        }
+    }
+
+    background: Rectangle {
+        color: consoleScene.visible || !stackView.currentItem ? "#050705" : window.Material.background
+
+        ConsoleScene {
+            id: consoleScene
+            anchors.fill: parent
+            visible: !!stackView.currentItem && stackView.currentItem.usesConsoleScene === true
+            resting: Qt.application.state !== Qt.ApplicationActive
         }
     }
 
@@ -235,6 +270,8 @@ ApplicationWindow {
 
     header: ToolBar {
         id: toolBar
+        // The console has no use for it
+        visible: !isConsole
         height: 60
         anchors.topMargin: 5
         anchors.bottomMargin: 5
@@ -426,7 +463,8 @@ ApplicationWindow {
 
                 iconSource:  "qrc:/res/settings.svg"
 
-                onClicked: navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
+                onClicked: isConsole ? navigateTo("qrc:/gui/ConsoleSettingsView.qml", ConsoleSettingsView) :
+                                       navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
 
                 Keys.onDownPressed: {
                     stackView.currentItem.forceActiveFocus(Qt.TabFocus)

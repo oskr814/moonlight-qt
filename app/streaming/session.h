@@ -103,6 +103,10 @@ public:
 
     Q_INVOKABLE bool initialize(QQuickWindow* qtWindow);
     Q_INVOKABLE void start();
+
+    // Leaves the Qt window on screen until the stream covers it, instead of letting the caller hide it.
+    // The stream waits this long after connecting, so that the caller can fade out first.
+    Q_INVOKABLE void setHandover(int milliseconds) { m_HandoverMs = milliseconds; }
     Q_INVOKABLE void interrupt();
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
@@ -266,6 +270,7 @@ private:
     bool m_ShouldExit;
 
     bool m_AsyncConnectionSuccess;
+    int m_HandoverMs = 0;
     int m_PortTestResults;
 
     int m_ActiveVideoFormat;

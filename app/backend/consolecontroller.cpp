@@ -53,9 +53,7 @@ ConsoleController::ConsoleController(QObject* parent)
     m_TvMac = settings.value("tvmac").toString();
     // The simulator provides its own token to leave the keychain alone
     m_Token = qEnvironmentVariable("CONSOLA_HA_TOKEN");
-    if (m_Token.isEmpty()) {
-        m_Token = MacIntegration::readToken();
-    }
+    m_Ready = !m_Token.isEmpty();
     applyHaSettings();
 
     m_Ticker.setInterval(1000);
@@ -74,15 +72,43 @@ void ConsoleController::initialize(ComputerManager* manager)
     m_ComputerManager = manager;
     connect(manager, &ComputerManager::computerStateChanged, this, &ConsoleController::changed);
     m_Ticker.start();
-    refreshCutoff();
-    turnOnTv();
     // The home button brings the app to the front if it was already open
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-        if (state == Qt::ApplicationActive && m_Phase != PhaseStreaming) {
+        if (state == Qt::ApplicationActive && m_Ready && m_Phase != PhaseStreaming) {
             turnOnTv();
         }
     });
+
+    if (m_Ready) {
+        tokenRead(QString());
+        return;
+    }
+    // macOS may ask the user for permission first, and that must not freeze the window
+    QThreadPool::globalInstance()->start([this]() {
+        QString token = MacIntegration::readToken();
+        QMetaObject::invokeMethod(this, [this, token]() { tokenRead(token); }, Qt::QueuedConnection);
+    });
+}
+
+void ConsoleController::tokenRead(const QString& token)
+{
+    // The user may have entered another one in the meantime
+    if (m_Token.isEmpty()) {
+        m_Token = token;
+        applyHaSettings();
+    }
+    m_Ready = true;
+    refreshCutoff();
+    turnOnTv();
+    emit settingsChanged();
     emit changed();
+}
+
+// Covers the screen without the full screen mode of macOS. That one moves the window to a
+// space of its own and, when the stream replaces it, macOS gives the focus to another app.
+void ConsoleController::coverScreen(QQuickWindow* window)
+{
+    MacIntegration::coverScreen(window);
 }
 
 void ConsoleController::applyHaSettings()

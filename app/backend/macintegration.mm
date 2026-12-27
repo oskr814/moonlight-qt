@@ -1,8 +1,10 @@
 #include "macintegration.h"
 
-#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QWindow>
 #include <QtDebug>
 
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
 #import <Security/Security.h>
@@ -59,6 +61,46 @@ bool MacIntegration::writeToken(const QString& token)
             qWarning() << "Unable to save token to keychain:" << status;
         }
         return status == errSecSuccess;
+    }
+}
+
+void MacIntegration::coverScreen(QWindow* window)
+{
+    // The simulator has no real windows
+    if (!window || QGuiApplication::platformName() != "cocoa") {
+        return;
+    }
+
+    @autoreleasepool {
+        NSApplicationPresentationOptions options = NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+        if (NSApp.presentationOptions != options) {
+            NSApp.presentationOptions = options;
+        }
+
+        // Ask macOS rather than Qt, which may lag behind when a TV turns on and changes its resolution
+        NSWindow* nsWindow = reinterpret_cast<NSView*>(window->winId()).window;
+        NSScreen* screen = nsWindow.screen ?: NSScreen.mainScreen;
+        if (nsWindow && screen && !NSEqualRects(nsWindow.frame, screen.frame)) {
+            qInfo() << "Resizing the window from" << QRectF::fromCGRect(nsWindow.frame)
+                    << "to" << QRectF::fromCGRect(screen.frame) << "style" << quint64(nsWindow.styleMask);
+            [nsWindow setFrame:screen.frame display:YES];
+        }
+    }
+}
+
+void MacIntegration::setOnTop(QWindow* window, bool onTop)
+{
+    if (QGuiApplication::platformName() == "cocoa") {
+        @autoreleasepool {
+            reinterpret_cast<NSView*>(window->winId()).window.level = onTop ? NSModalPanelWindowLevel : NSNormalWindowLevel;
+        }
+    }
+}
+
+void MacIntegration::activate()
+{
+    @autoreleasepool {
+        [NSApp activateIgnoringOtherApps:YES];
     }
 }
 

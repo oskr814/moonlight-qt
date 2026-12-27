@@ -1,22 +1,39 @@
-import QtQuick 2.9
-import QtQuick.Controls 2.2
+import QtQuick
 
-// Large button for use from the couch
-Button {
+// Entry of a console menu. The menu decides which one is current.
+Rectangle {
     id: button
-    implicitWidth: 460
-    implicitHeight: 72
-    font.pointSize: 22
-    activeFocusOnTab: true
-    opacity: enabled ? 1 : 0.4
 
-    background: Rectangle {
-        radius: 10
-        color: button.activeFocus ? "#3F51B5" : (button.hovered ? "#484848" : "#3a3a3a")
-        border.color: "white"
-        border.width: button.activeFocus ? 3 : 0
+    property string text
+    property bool current: false
+    signal hovered()
+    signal clicked()
+
+    width: label.implicitWidth + 44
+    height: 52
+    radius: 26
+    color: current ? "#f2ffe9" : "#00f2ffe9"
+    Behavior on color { ColorAnimation { duration: 150 } }
+
+    Text {
+        id: label
+        x: 22
+        anchors.verticalCenter: parent.verticalCenter
+        text: button.text
+        textFormat: Text.PlainText
+        color: button.current ? "#0a1206" : "#e3ecdd"
+        font { family: consoleScene.semiBoldFont; pixelSize: 24 }
+        Behavior on color { ColorAnimation { duration: 150 } }
     }
 
-    Keys.onReturnPressed: clicked()
-    Keys.onEnterPressed: clicked()
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        onPositionChanged: function(mouse) {
+            if (consoleScene.pointerMoved(this, mouse)) {
+                button.hovered()
+            }
+        }
+        onClicked: button.clicked()
+    }
 }

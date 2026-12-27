@@ -14,11 +14,24 @@ Item {
     property bool isResume : false
     property bool quitAfter : false
 
+    // The console draws its own progress behind this view
+    property bool usesConsoleScene : false
+
     // If set, receives the error text (empty if none) instead of showing the error dialog
     property var errorHandler : null
 
+    Keys.onEscapePressed: function(event) { event.accepted = usesConsoleScene }
+    Keys.onBackPressed: function(event) { event.accepted = usesConsoleScene }
+    Keys.onMenuPressed: function(event) { event.accepted = usesConsoleScene }
+    Keys.onHangupPressed: function(event) { event.accepted = usesConsoleScene }
+
     function stageStarting(stage)
     {
+        if (usesConsoleScene) {
+            // The PC has accepted the stream, so it's a matter of moments
+            consoleScene.launching = true
+        }
+
         // Update the spinner text
         stageText = qsTr("Starting %1...").arg(stage)
     }
@@ -41,8 +54,14 @@ Item {
         stageLabel.visible = false
         hintText.visible = false
 
-        // Hide the window now that streaming has begun
-        window.visible = false
+        if (usesConsoleScene && window.coversScreen) {
+            // Fade to black. The session hides the window once the stream covers it.
+            consoleScene.covered = true
+        }
+        else {
+            // Hide the window now that streaming has begun
+            window.visible = false
+        }
     }
 
     function displayLaunchError(text)
@@ -88,6 +107,10 @@ Item {
         else {
             // Show the Qt window again after streaming
             window.visible = true
+            if (usesConsoleScene) {
+                window.raise()
+                window.requestActivate()
+            }
 
             // Display any launch errors. We do this after
             // the Qt UI is visible again to prevent losing
@@ -110,7 +133,10 @@ Item {
 
     StackView.onDeactivating: {
         // Show the toolbar again when popped off the stack
-        toolBar.visible = true
+        toolBar.visible = !usesConsoleScene
+        consoleScene.launching = false
+        consoleScene.holding = false
+        consoleScene.covered = false
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
@@ -119,6 +145,10 @@ Item {
     StackView.onActivated: {
         // Hide the toolbar before we start loading
         toolBar.visible = false
+
+        if (usesConsoleScene && window.coversScreen) {
+            session.setHandover(700)
+        }
 
         // Hook up our signals
         session.stageStarting.connect(stageStarting)
@@ -134,7 +164,22 @@ Item {
         SystemProperties.waitForAsyncLoad()
 
         // Kick off the stream
-        streamLoader.active = true
+        if (usesConsoleScene) {
+            // Preparing the decoder freezes the window for a moment, so stand still first
+            // and ignore the buttons, since they could open the settings on top of this view
+            SdlGamepadKeyNavigation.disable()
+            consoleScene.holding = true
+            holdTimer.start()
+        }
+        else {
+            streamLoader.active = true
+        }
+    }
+
+    Timer {
+        id: holdTimer
+        interval: 700
+        onTriggered: streamLoader.active = true
     }
 
     Timer {
@@ -176,7 +221,7 @@ Item {
             // This spinner is shown only after session.initialize() has completed
             // to prevent active animations from running during decoder probing,
             // which causes re-entrant event loop livelocks with libdecor-gtk.
-            stageSpinner.visible = true
+            stageSpinner.visible = !usesConsoleScene
 
             // Don't wait unless we have toasts to display
             startSessionTimer.interval = 0
@@ -220,6 +265,7 @@ Item {
 
         Label {
             id: stageLabel
+            visible: !usesConsoleScene
             height: stageSpinner.height
             text: stageText
             font.pointSize: 20
@@ -231,6 +277,7 @@ Item {
 
     Label {
         id: hintText
+        visible: !usesConsoleScene
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 50
         anchors.horizontalCenter: parent.horizontalCenter

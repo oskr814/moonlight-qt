@@ -2,6 +2,9 @@
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
+#ifdef Q_OS_DARWIN
+#include "backend/macintegration.h"
+#endif
 
 #include <Limelight.h>
 #include "SDL_compat.h"
@@ -31,6 +34,7 @@
 
 #include <openssl/rand.h>
 
+#include <QTimer>
 #include <QtEndian>
 #include <QCoreApplication>
 #include <QThreadPool>
@@ -1760,7 +1764,14 @@ void Session::start()
 
     // Kick off the async connection thread then return to the caller to pump the event loop
     auto thread = new AsyncConnectionStartThread(this);
-    QObject::connect(thread, &QThread::finished, this, &Session::exec);
+    QObject::connect(thread, &QThread::finished, this, [this]() {
+        if (m_HandoverMs > 0 && m_AsyncConnectionSuccess) {
+            QTimer::singleShot(m_HandoverMs, this, &Session::exec);
+        }
+        else {
+            exec();
+        }
+    });
     QObject::connect(thread, &QThread::finished, thread, &QThread::deleteLater);
     thread->start();
 }
@@ -1846,6 +1857,13 @@ void Session::exec()
     std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
 #endif
 
+#ifdef Q_OS_DARWIN
+    if (m_HandoverMs > 0) {
+        // Hides the stream while it's still a small window
+        MacIntegration::setOnTop(m_QtWindow, true);
+    }
+#endif
+
     m_Window = SDL_CreateWindow(windowName.c_str(),
                                 x,
                                 y,
@@ -1908,6 +1926,17 @@ void Session::exec()
         SDL_SetWindowFullscreen(m_Window, m_FullScreenFlag);
     }
 
+#ifdef Q_OS_DARWIN
+    // Without the focus, the gamepad is ignored until the user clicks on the window
+    MacIntegration::activate();
+    SDL_RaiseWindow(m_Window);
+    Uint32 streamStartTime = SDL_GetTicks();
+    Uint32 lastFocusAttempt = streamStartTime;
+    bool handoverPending = m_HandoverMs > 0;
+#else
+    const bool handoverPending = false;
+#endif
+
     bool needsFirstEnterCapture = false;
     bool needsPostDecoderCreationCapture = false;
 
@@ -1964,6 +1993,24 @@ void Session::exec()
     // because we want to suspend all Qt processing until the stream is over.
     SDL_Event event;
     for (;;) {
+#ifdef Q_OS_DARWIN
+        // The stream covers the whole screen by now
+        if (handoverPending && SDL_GetTicks() - streamStartTime > 600) {
+            handoverPending = false;
+            m_QtWindow->setVisible(false);
+            MacIntegration::setOnTop(m_QtWindow, false);
+        }
+
+        // macOS may still give the focus to another app while the windows are being swapped
+        if (SDL_GetTicks() - streamStartTime < 10000 && SDL_GetTicks() - lastFocusAttempt > 500) {
+            lastFocusAttempt = SDL_GetTicks();
+            if (!(SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "The stream has no focus. Requesting it again.");
+                MacIntegration::activate();
+                SDL_RaiseWindow(m_Window);
+            }
+        }
+#endif
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,
@@ -1974,7 +2021,7 @@ void Session::exec()
         // NB: This behavior was introduced in SDL 2.0.16, but had a few critical
         // issues that could cause indefinite timeouts, delayed joystick detection,
         // and other problems.
-        if (!SDL_WaitEventTimeout(&event, 1000)) {
+        if (!SDL_WaitEventTimeout(&event, handoverPending ? 50 : 1000)) {
             presence.runCallbacks();
             continue;
         }
@@ -2362,9 +2409,24 @@ DispatchDeferredCleanup:
 #endif
     }
 
+#ifdef Q_OS_DARWIN
+    if (m_HandoverMs > 0) {
+        // Have the UI ready behind the stream, or the desktop would show for a moment
+        m_QtWindow->setVisible(true);
+        MacIntegration::setOnTop(m_QtWindow, false);
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 100);
+    }
+#endif
+
     // This must be called after the decoder is deleted, because
     // the renderer may want to interact with the window
     SDL_DestroyWindow(m_Window);
+
+#ifdef Q_OS_DARWIN
+    if (m_HandoverMs > 0) {
+        MacIntegration::coverScreen(m_QtWindow);
+    }
+#endif
 
     if (iconSurface != nullptr) {
         SDL_FreeSurface(iconSurface);
