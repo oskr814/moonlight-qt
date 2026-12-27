@@ -109,7 +109,8 @@ void StreamingPreferences::reload()
     int defaultVer = settings.value(SER_DEFAULTVER, 0).toInt();
 
 #ifdef Q_OS_DARWIN
-    recommendedFullScreenMode = WindowMode::WM_FULLSCREEN_DESKTOP;
+    // Borderless windowed can leave the stream in a window when it starts from our full screen UI
+    recommendedFullScreenMode = WindowMode::WM_FULLSCREEN;
 #else
     // Wayland doesn't support modesetting, so use fullscreen desktop mode
     // unless we have a slow GPU (which can take advantage of wp_viewporter
@@ -174,14 +175,6 @@ void StreamingPreferences::reload()
 
 
     // Perform default settings updates as required based on last default version
-    if (defaultVer < 1) {
-#ifdef Q_OS_DARWIN
-        // Update window mode setting on macOS from full-screen (old default) to borderless windowed (new default)
-        if (windowMode == WindowMode::WM_FULLSCREEN) {
-            windowMode = WindowMode::WM_FULLSCREEN_DESKTOP;
-        }
-#endif
-    }
     if (defaultVer < 2) {
         if (windowMode == WindowMode::WM_FULLSCREEN && WMUtils::isRunningWayland()) {
             windowMode = WindowMode::WM_FULLSCREEN_DESKTOP;

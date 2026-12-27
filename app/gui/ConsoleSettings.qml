@@ -121,6 +121,30 @@ GroupBox {
             onEdited: function(text) { ConsoleController.cutoffTimer = text }
         }
 
+        CheckBox {
+            id: tvCheckBox
+            width: parent.width
+            text: qsTr("Si el televisor está apagado, encenderlo y poner HDMI al abrir la aplicación")
+            font.pointSize: 12
+            checked: ConsoleController.tvEnabled
+            onToggled: ConsoleController.tvEnabled = checked
+        }
+
+        Field {
+            visible: tvCheckBox.checked
+            label: qsTr("Dirección MAC del televisor")
+            placeholder: "00:00:00:00:00:00"
+            text: ConsoleController.tvMac
+            onEdited: function(text) { ConsoleController.tvMac = text }
+        }
+
+        Field {
+            visible: tvCheckBox.checked
+            label: qsTr("Script que cambia el televisor a HDMI")
+            text: ConsoleController.tvScript
+            onEdited: function(text) { ConsoleController.tvScript = text }
+        }
+
         Button {
             text: qsTr("Guardar y probar conexión")
             onClicked: {

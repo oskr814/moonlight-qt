@@ -4,8 +4,12 @@
 #include <Limelight.h>
 #include <openssl/rand.h>
 
+#include <QGuiApplication>
+#include <QNetworkInterface>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QThreadPool>
+#include <QUdpSocket>
 
 // Time for the first poll to tell us whether the host is already up
 #define CHECK_TIMEOUT_MS 6000
@@ -13,6 +17,20 @@
 #define OFFLINE_TIMEOUT_MS 180000
 #define RETRY_DELAY_MS 8000
 #define MAX_LAUNCH_ATTEMPTS 5
+// A TV in standby can miss a packet, and this Mac's network may still be waking up
+#define TV_WAKE_PACKETS 10
+#define TV_WAKE_INTERVAL_MS 2000
+// Opening the app, activating it and playing usually happen together
+#define TV_REPEAT_MS 60000
+
+// Accepts any separator. Returns an empty array if the address isn't valid.
+static QByteArray parseMac(const QString& text)
+{
+    static const QRegularExpression separators("[\\s:.-]");
+    static const QRegularExpression valid("^[0-9A-Fa-f]{12}$");
+    QString digits = QString(text).remove(separators);
+    return valid.match(digits).hasMatch() ? QByteArray::fromHex(digits.toLatin1()) : QByteArray();
+}
 
 ConsoleController::ConsoleController(QObject* parent)
     : QObject(parent)
@@ -30,6 +48,9 @@ ConsoleController::ConsoleController(QObject* parent)
     m_BootTimeout = settings.value("boottimeout", 180).toInt();
     m_SettleSeconds = settings.value("settleseconds", 15).toInt();
     m_AutoStart = settings.value("autostart", true).toBool();
+    m_TvEnabled = settings.value("tvenabled", false).toBool();
+    m_TvScript = settings.value("tvscript", "script.tv_encender").toString();
+    m_TvMac = settings.value("tvmac").toString();
     // The simulator provides its own token to leave the keychain alone
     m_Token = qEnvironmentVariable("CONSOLA_HA_TOKEN");
     if (m_Token.isEmpty()) {
@@ -39,6 +60,9 @@ ConsoleController::ConsoleController(QObject* parent)
 
     m_Ticker.setInterval(1000);
     connect(&m_Ticker, &QTimer::timeout, this, &ConsoleController::tick);
+
+    m_TvWakeTimer.setInterval(TV_WAKE_INTERVAL_MS);
+    connect(&m_TvWakeTimer, &QTimer::timeout, this, &ConsoleController::sendTvWakePacket);
 }
 
 void ConsoleController::initialize(ComputerManager* manager)
@@ -51,6 +75,13 @@ void ConsoleController::initialize(ComputerManager* manager)
     connect(manager, &ComputerManager::computerStateChanged, this, &ConsoleController::changed);
     m_Ticker.start();
     refreshCutoff();
+    turnOnTv();
+    // The home button brings the app to the front if it was already open
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && m_Phase != PhaseStreaming) {
+            turnOnTv();
+        }
+    });
     emit changed();
 }
 
@@ -62,7 +93,7 @@ void ConsoleController::applyHaSettings()
 void ConsoleController::saveSettings()
 {
     // The A button types a space when a text field has the focus
-    for (QString* text : { &m_HaUrl, &m_PowerOnScript, &m_CutoffScript, &m_CutoffTimer, &m_AppName, &m_ShutdownAppName }) {
+    for (QString* text : { &m_HaUrl, &m_PowerOnScript, &m_CutoffScript, &m_CutoffTimer, &m_AppName, &m_ShutdownAppName, &m_TvScript, &m_TvMac }) {
         *text = text->trimmed();
     }
 
@@ -79,6 +110,9 @@ void ConsoleController::saveSettings()
     settings.setValue("boottimeout", m_BootTimeout);
     settings.setValue("settleseconds", m_SettleSeconds);
     settings.setValue("autostart", m_AutoStart);
+    settings.setValue("tvenabled", m_TvEnabled);
+    settings.setValue("tvscript", m_TvScript);
+    settings.setValue("tvmac", m_TvMac);
 
     applyHaSettings();
     emit settingsChanged();
@@ -115,10 +149,64 @@ void ConsoleController::testConnection()
                 return;
             }
             m_HomeAssistant.getState(m_CutoffTimer, [this](bool ok, const QString& error, const QJsonObject&) {
-                emit connectionTested(ok, ok ? tr("Conexión correcta: se encontraron los dos scripts y el temporizador.") : error);
+                if (!ok || !m_TvEnabled) {
+                    emit connectionTested(ok, ok ? tr("Conexión correcta: se encontraron los dos scripts y el temporizador.") : error);
+                    return;
+                }
+                if (parseMac(m_TvMac).isEmpty()) {
+                    emit connectionTested(false, tr("La dirección MAC del televisor no es válida."));
+                    return;
+                }
+                m_HomeAssistant.getState(m_TvScript, [this](bool ok, const QString& error, const QJsonObject&) {
+                    emit connectionTested(ok, ok ? tr("Conexión correcta: se encontraron los tres scripts y el temporizador.") : error);
+                });
             });
         });
     });
+}
+
+// The TV never holds up the PC, so problems with it are only logged
+void ConsoleController::turnOnTv()
+{
+    if (!m_TvEnabled || (m_TvRequested.isValid() && m_TvRequested.elapsed() < TV_REPEAT_MS)) {
+        return;
+    }
+    m_TvRequested.start();
+
+    m_TvWakePackets = TV_WAKE_PACKETS;
+    m_TvWakeTimer.start();
+    sendTvWakePacket();
+
+    // The script waits for the TV to wake up before it selects the input
+    m_HomeAssistant.runScript(m_TvScript, {}, [](bool ok, const QString& error, const QJsonObject&) {
+        if (!ok) {
+            qWarning() << "Unable to select the TV input:" << error;
+        }
+    });
+}
+
+void ConsoleController::sendTvWakePacket()
+{
+    QByteArray mac = parseMac(m_TvMac);
+    if (mac.isEmpty() || m_TvWakePackets-- <= 0) {
+        m_TvWakeTimer.stop();
+        return;
+    }
+
+    QByteArray packet = QByteArray::fromHex("FFFFFFFFFFFF") + mac.repeated(16);
+    QUdpSocket socket;
+    const auto interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface& nic : interfaces) {
+        if (!(nic.flags() & QNetworkInterface::IsUp) || (nic.flags() & QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        const auto entries = nic.addressEntries();
+        for (const QNetworkAddressEntry& entry : entries) {
+            if (!entry.broadcast().isNull() && socket.writeDatagram(packet, entry.broadcast(), 9) < 0) {
+                qWarning() << "Unable to wake the TV:" << socket.errorString();
+            }
+        }
+    }
 }
 
 QString ConsoleController::openHomeButtonSettings()
@@ -242,6 +330,8 @@ void ConsoleController::play()
     if (m_Phase != PhaseMenu && m_Phase != PhaseFailed) {
         return;
     }
+
+    turnOnTv();
 
     m_Run++;
     m_Probing = false;

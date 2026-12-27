@@ -2,6 +2,7 @@
 """Abre Moonlight Consola contra un PC con Sunshine y un Home Assistant simulados.
 
 Usa ajustes temporales y no contacta con el PC ni con el Home Assistant reales.
+Para el televisor envía paquetes de encendido a una dirección que no existe.
 No hay video: al llegar a ese punto, el PC simulado devuelve un error.
 """
 import datetime, http.server, json, os, ssl, subprocess, sys, tempfile, threading, time
@@ -77,7 +78,9 @@ class HomeAssistant(Handler):
     def do_POST(self):
         call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         variables = call.get("variables", {})
-        if "minutos" in variables:
+        if call.get("entity_id") == "script.tv_encender":
+            log("Home Assistant: televisor a HDMI")
+        elif "minutos" in variables:
             state["cutoff"] = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=variables["minutos"])
             log("Home Assistant: corte programado en %d min" % variables["minutos"])
         else:
@@ -120,7 +123,8 @@ def main():
             pem = file.read().replace("\n", "\\n")
         with open(os.path.join(settings, "Moonlight Consola.ini"), "w") as file:
             file.write("[General]\nuidisplaymode=0\nmdns=false\ndefaultver=2\n\n"
-                       "[console]\nhaurl=http://127.0.0.1:%d\nsettleseconds=5\n\n"
+                       "[console]\nhaurl=http://127.0.0.1:%d\nsettleseconds=5\n"
+                       "tvenabled=true\ntvmac=02:00:00:00:00:01\n\n"
                        "[hosts]\nsize=1\n1\\hostname=PC simulado\n1\\uuid=PC-SIMULADO\n"
                        "1\\manualaddress=127.0.0.1\n1\\manualport=%d\n1\\srvcert=\"%s\"\n" % (HA, HTTP, pem))
 

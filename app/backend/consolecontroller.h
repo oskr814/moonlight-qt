@@ -56,6 +56,9 @@ public:
     Q_PROPERTY(int bootTimeout MEMBER m_BootTimeout NOTIFY settingsChanged)
     Q_PROPERTY(int settleSeconds MEMBER m_SettleSeconds NOTIFY settingsChanged)
     Q_PROPERTY(bool autoStart MEMBER m_AutoStart NOTIFY settingsChanged)
+    Q_PROPERTY(bool tvEnabled MEMBER m_TvEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(QString tvScript MEMBER m_TvScript NOTIFY settingsChanged)
+    Q_PROPERTY(QString tvMac MEMBER m_TvMac NOTIFY settingsChanged)
 
     explicit ConsoleController(QObject* parent = nullptr);
 
@@ -108,6 +111,8 @@ private:
     void launch();
     void scheduleCutoff();
     void applyHaSettings();
+    void turnOnTv();
+    void sendTvWakePacket();
 
     ComputerManager* m_ComputerManager = nullptr;
     HomeAssistantClient m_HomeAssistant;
@@ -115,6 +120,9 @@ private:
     QElapsedTimer m_PhaseTimer;
     QElapsedTimer m_SequenceTimer;
     QDateTime m_CutoffAt;
+    QTimer m_TvWakeTimer;
+    QElapsedTimer m_TvRequested;
+    int m_TvWakePackets = 0;
 
     Phase m_Phase = PhaseMenu;
     Phase m_FailedPhase = PhaseMenu;
@@ -139,4 +147,7 @@ private:
     int m_BootTimeout;
     int m_SettleSeconds;
     bool m_AutoStart;
+    bool m_TvEnabled;
+    QString m_TvScript;
+    QString m_TvMac;
 };

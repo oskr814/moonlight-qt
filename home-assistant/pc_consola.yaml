@@ -3,6 +3,7 @@
 # 1. Sustituye en todo el archivo:
 #      switch.CAMBIAR_ENCHUFE   por tu enchufe
 #      sensor.CAMBIAR_CONSUMO   por su sensor de potencia, en vatios
+#      CAMBIAR_TELEVISOR        por tu televisor (o borra tv_encender)
 # 2. Ajusta el umbral de 15 W: por encima de lo que consume el PC apagado
 #    o suspendido, y por debajo de lo que consume encendido en reposo.
 # 3. Copia el archivo a config/packages/ y añade a configuration.yaml:
@@ -66,6 +67,64 @@ script:
               - action: switch.turn_on
                 target:
                   entity_id: switch.CAMBIAR_ENCHUFE
+
+  # Opcional. La aplicación manda además un paquete de red para despertar el
+  # televisor. KEY_POWER también apaga, así que solo se envía si sigue apagado.
+  tv_encender:
+    alias: "TV: encender y poner HDMI"
+    mode: single
+    max_exceeded: silent
+    sequence:
+      - action: homeassistant.update_entity
+        continue_on_error: true
+        data:
+          entity_id: media_player.CAMBIAR_TELEVISOR
+      # Si ya está encendido, quizá alguien lo está viendo
+      - condition: template
+        value_template: "{{ not is_state('media_player.CAMBIAR_TELEVISOR', 'on') }}"
+      - wait_template: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'on') }}"
+        timeout: "00:00:03"
+        continue_on_timeout: true
+      - repeat:
+          while: "{{ not is_state('media_player.CAMBIAR_TELEVISOR', 'on') and repeat.index <= 5 }}"
+          sequence:
+            - action: homeassistant.update_entity
+              continue_on_error: true
+              data:
+                entity_id: media_player.CAMBIAR_TELEVISOR
+            - delay: "00:00:01"
+            - if: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'off') }}"
+              then:
+                - action: remote.send_command
+                  continue_on_error: true
+                  target:
+                    entity_id: remote.CAMBIAR_TELEVISOR
+                  data:
+                    command: KEY_POWER
+            # Preguntar cada segundo es más rápido que esperar a Home Assistant
+            - repeat:
+                until: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'on') or repeat.index >= 12 }}"
+                sequence:
+                  - delay: "00:00:01"
+                  - action: homeassistant.update_entity
+                    continue_on_error: true
+                    data:
+                      entity_id: media_player.CAMBIAR_TELEVISOR
+      - condition: template
+        value_template: "{{ is_state('media_player.CAMBIAR_TELEVISOR', 'on') }}"
+      - delay: "00:00:01"
+      - action: media_player.select_source
+        target:
+          entity_id: media_player.CAMBIAR_TELEVISOR
+        data:
+          source: "HDMI"
+      # Por si el televisor aún no atendía órdenes la primera vez
+      - delay: "00:00:02"
+      - action: media_player.select_source
+        target:
+          entity_id: media_player.CAMBIAR_TELEVISOR
+        data:
+          source: "HDMI"
 
   pc_programar_corte:
     alias: "PC: programar corte del enchufe"
