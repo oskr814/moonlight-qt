@@ -788,20 +788,18 @@ void SdlInputHandler::handleControllerDeviceEvent(SDL_ControllerDeviceEvent* eve
             }
 #endif
 
-            // Remove this from the gamepad mask in MC-mode
-            if (m_MultiController) {
-                SDL_assert(m_GamepadMask & (1 << state->index));
-                m_GamepadMask &= ~(1 << state->index);
-            }
-            else {
-                SDL_assert(m_GamepadMask == 0x1);
-            }
+            // Keep this gamepad in the mask, so the host doesn't unplug its virtual counterpart.
+            // Wireless gamepads turn themselves off when idle. Plugging the virtual one again when
+            // they return can block Sunshine's input thread forever inside ViGEmBus, which leaves
+            // the gamepad dead and the host unable to resume the session. The gamepad gets its
+            // slot back when it returns, and Sunshine ignores the repeated arrival.
+            SDL_assert(m_GamepadMask & (1 << state->index));
 
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Gamepad %d is gone",
+                        "Gamepad %d is gone. Keeping it plugged in on the host.",
                         state->index);
 
-            // Send a final event to let the PC know this gamepad is gone
+            // Release everything that was pressed
             LiSendMultiControllerEvent(state->index, m_GamepadMask,
                                        0, 0, 0, 0, 0, 0, 0);
 
